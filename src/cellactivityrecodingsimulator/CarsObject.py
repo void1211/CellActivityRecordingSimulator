@@ -59,7 +59,7 @@ class CarsObject:
             # probe=probe,
         )
 
-    def save_npz(self, dir: Path, name: str="CARS.npz"):
+    def save_npz(self, dir: Path, name: str="cars.npz"):
         """
         CarsObjectをnpz形式で保存する
         
