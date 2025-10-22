@@ -93,7 +93,7 @@ class BGUnitsObject:
         bg_units.units = bg_units_list
         return bg_units
 
-    def make_background_activity(self, contact: Contact, attenTime: float, settings) -> Contact:
+    def make_background_activity(self, contact: Contact, attenTime: float, settings) -> np.ndarray:
         """ノイズ細胞の活動を記録サイトの信号に追加する"""
         # Settingsオブジェクトの場合は辞書に変換
         if hasattr(settings, 'to_dict'):
@@ -104,7 +104,6 @@ class BGUnitsObject:
         contact_signal = np.zeros(duration_samples)
         
         added_spikes = 0
-        logging.info(f"=== ノイズ細胞活動追加 ===")
         for unit_idx, unit in tqdm(enumerate(self.units), desc="ノイズ細胞活動追加中", total=len(self.units), leave=False):
             # 各細胞からの信号を計算
             distance = calculate_distance_two_objects(unit, contact)
@@ -114,7 +113,7 @@ class BGUnitsObject:
                 attenTime
                 )
             
-            template = unit.templateObject.get_template() 
+            template = unit.get_template()
             
             # テンプレートが空または無効な場合はスキップ
             if len(template) == 0:
@@ -150,8 +149,7 @@ class BGUnitsObject:
                     distance = calculate_distance_two_objects(unit, contact)
                     logging.debug(f"  細胞{unit_idx}: 距離={distance:.2f}μm, 追加スパイク数={unit_added_spikes}")
         
-        contact.set_signal("background", contact_signal)
-        return contact
+        return contact_signal
 
     def to_dict(self):
         return {

@@ -41,29 +41,6 @@ class RandomNoise(BaseSignal):
         signal = np.random.normal(loc, scale, size=int(duration * fs)).astype(np.float64) * noiseAmp
         return signal
 
-# class ModelNoise(BaseSignal):
-#     def __init__(self, settings: dict, units: list[Unit]):
-#         super().__init__(settings["baseSettings"]["fs"], settings["baseSettings"]["duration"])
-#         self._units = units
-#         # self.signal = generate(settings)
-
-#     def __repr__(self):
-#         return f"ModelNoise(fs={self.fs}, duration={self.duration})"
-
-#     def __str__(self):
-#         return self.__repr__()
-
-#     @property
-#     def units(self):
-#         return self._units
-
-#     @units.setter
-#     def units(self, units: list[Unit]):
-#         self._units = units
-
-#     # def genearate(self, contacts: list[Contact], margin: float, density: float, inviolableArea: float):
-#     #     self._units = make_noise_units(self.duration, self.fs, contacts, margin, density, inviolableArea)
-
 class DriftNoise(BaseSignal):
     def __init__(self):
 

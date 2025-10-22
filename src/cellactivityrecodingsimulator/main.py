@@ -38,6 +38,12 @@ def init_run(settings: dict, dir: Path, verbose):
     saveDir = make_save_dir(pathSaveDir)
     settings["baseSettings"]["pathSaveDir"] = saveDir
 
+# TODO: パイプライン分けして, 可読性の向上を図る
+# TODO: 生成方法の再考, ユニットごとに信号を生成してからContactに追加する方法
+# TODO: GPU対応
+# TODO: ロギングの改善, ノートブックでも見れるように
+# TODO: ログファイルの生成
+# TODO: 保存ファイルの再考
 def run(
     dir: Path, 
     settings:Path|Settings|dict|None=None, 
@@ -64,36 +70,31 @@ def run(
 
         # ノイズの適用
         logging.info(f"=== ノイズ生成と記録点への適用 ===")
-        if settings["noiseSettings"]["noiseType"] == "truth":
-            logging.warning("truth noise type is not implemented")
-            for contact in tqdm(probe.contacts, desc="ノイズ割振中", total=probe.get_contacts_num()):
+        noise_type = settings["noiseSettings"]["noiseType"]
+        if noise_type == "model":
+            bg_units = BGUnitsObject.generate(settings, probe)
+
+        for contact in tqdm(probe.contacts, desc="ノイズ割振中", total=probe.get_contacts_num()):
+
+            if noise_type == "truth":
+                logging.warning("truth noise type is not implemented")
                 noise = RandomNoise.generate("normal", settings)
                 contact.set_signal("background", noise)
 
-        elif settings["noiseSettings"]["noiseType"] == "normal":  
-            for contact in tqdm(probe.contacts, desc="ノイズ割振中", total=probe.get_contacts_num()):
+            elif noise_type == "normal":
                 noise = RandomNoise.generate("normal", settings)
                 contact.set_signal("background", noise)
 
-        elif settings["noiseSettings"]["noiseType"] == "gaussian":
-            for contact in tqdm(probe.contacts, desc="ノイズ割振中", total=probe.get_contacts_num()):
+            elif noise_type == "gaussian":
                 noise = RandomNoise.generate("gaussian", settings)
                 contact.set_signal("background", noise)
 
-        elif settings["noiseSettings"]["noiseType"] == "model":
-            # ノイズ細胞を生成してサイトに追加
-            bg_units = BGUnitsObject.generate(settings, probe)
-            for contact in tqdm(probe.contacts, desc="ノイズ割振中", total=probe.get_contacts_num()):
-                bg_units.make_background_activity(contact, settings["spikeSettings"]["attenTime"], settings)
+            elif noise_type == "model":
+                noise = bg_units.make_background_activity(contact, settings["spikeSettings"]["attenTime"], settings)
+                contact.set_signal("background", noise)
 
-        elif settings["noiseSettings"]["noiseType"] == "none":
-            duration_samples = int(settings["baseSettings"]["duration"] * settings["baseSettings"]["fs"])
-            for contact in probe.contacts:
-                contact.set_signal("background", np.zeros(duration_samples))
-
-        else:
-            noiseType = settings["noiseSettings"]["noiseType"]
-            raise ValueError(f"Invalid noise type: {noiseType}")
+            else:
+                raise ValueError(f"Invalid noise type: {noise_type}")
         
         # スパイクテンプレートの生成
         logging.info(f"=== スパイク活動の生成 ===")
