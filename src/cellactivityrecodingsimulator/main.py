@@ -52,9 +52,9 @@ def init_run(settings: dict, dir: Path, verbose):
         logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
     # 保存ディレクトリの作成
     if settings["baseSettings"]["pathSaveDir"] is None:
-        pathSaveDir = dir
+        pathSaveDir = dir / "cars"
     else:
-        pathSaveDir = settings["baseSettings"]["pathSaveDir"]
+        pathSaveDir = settings["baseSettings"]["pathSaveDir"] / "cars"
         
     saveDir = make_save_dir(pathSaveDir)
     settings["baseSettings"]["pathSaveDir"] = saveDir
