@@ -1,11 +1,11 @@
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
-from ..GroundTruthUnitsObject import GTUnitsObject
+from ..CarsObject import CarsObject
 from probeinterface import Probe
 from probeinterface.plotting import plot_probe
 
 def plot_GTUnits(
-    GTUnits: GTUnitsObject, 
+    carsObject: CarsObject, 
     ax: plt.Axes = None,
     with_id: bool = False, 
     with_group: bool = False, 
@@ -14,6 +14,7 @@ def plot_GTUnits(
     dimension: str = "2D",
     is_show: bool = True,
     ):
+    units = carsObject.get_units()
     if ax is None:
         fig = plt.figure(figsize=(6, 6))
     else:
@@ -28,7 +29,7 @@ def plot_GTUnits(
         plot_probe(probe, ax=ax)
     
     if dimension == "2D":
-        for unit in GTUnits.get_units():
+        for unit in units:
             ax.scatter(unit.x, unit.y, marker='o', color='blue')
             if with_id:
                 ax.text(unit.x, unit.y, f'{unit.id}', color='red')
@@ -38,7 +39,7 @@ def plot_GTUnits(
         ax.set_ylabel('Y')
         
     elif dimension == "3D":
-        for unit in GTUnits.get_units():
+        for unit in units:
             ax.scatter(unit.x, unit.y, unit.z, marker='o', color='blue')
             if with_id:
                 ax.text(unit.x, unit.y, unit.z, f'{unit.id}', color='red')
@@ -51,7 +52,7 @@ def plot_GTUnits(
     else:
         raise ValueError(f"Invalid dimension: {dimension}")
 
-    ax.set_title('GTUnits')
+    ax.set_title('Units')
     fig.tight_layout()
 
     if is_show:

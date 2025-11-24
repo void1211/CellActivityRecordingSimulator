@@ -1,17 +1,19 @@
 from typing import List
 import matplotlib.pyplot as plt
-from ..Contact import Contact
+from ..CarsObject import CarsObject
 from probeinterface import Probe
 from probeinterface.plotting import plot_probe
 
 def plot_Contacts(
-    contacts: List[Contact],
+    carsObject: CarsObject,
     ax: plt.Axes = None,
     with_id: bool = False,
     with_device_index: bool = False,
     with_probe: bool = False,
     probe: Probe = None,
 ):
+    contacts = carsObject.get_contacts()
+    
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 10))
     else:

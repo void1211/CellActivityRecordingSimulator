@@ -2,21 +2,22 @@ import matplotlib.pyplot as plt
 import numpy as np
 from typing import List
 from ..Contact import Contact
-from ..GroundTruthUnitsObject import GTUnitsObject
+from ..CarsObject import CarsObject
 
 def plot_Spikes(
-    contacts: List[Contact],
-    gt_units: GTUnitsObject,
+    carsObject: CarsObject,
 ):
 
+    contacts = carsObject.get_contacts()
     n_contact = len(contacts)
-    n_unit = gt_units.get_units_num()
+    units = carsObject.get_units()
+    n_unit = len(units)
 
     for i in range(n_contact):
         fig, ax = plt.subplots(n_unit // 4, 4, figsize=(12, 8))
         spikes = []
         for j in range(n_unit):
-            unit = gt_units.units[j]
+            unit = units[j]
             contact = contacts[i]
             signal = contact.get_signal("filtered", 30000)
             spike_times = unit.get_spike_times()

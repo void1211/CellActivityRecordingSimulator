@@ -1,10 +1,10 @@
 import matplotlib.pyplot as plt
-from ..Contact import Contact
+from ..CarsObject import CarsObject
 from typing import List
-
+from probeinterface import Probe
 
 def plot_Signals(
-    contacts: List[Contact],
+    carsObject: CarsObject,
     ax: plt.Axes = None,
     time: List[float] = [0, 1],
     signal_type: str = "raw",
@@ -16,6 +16,16 @@ def plot_Signals(
     ylabel: str = "Amplitude",
     xlabel: str = "Time (samples)",
 ):
+
+    contacts = carsObject.get_contacts()
+    probe = carsObject.get_probe()
+    if probe is None:
+        raise ValueError("Probe is not set")
+
+    if ax is None:
+        fig, axes = plt.subplots(len(contacts), 1, figsize=(12, 8), sharex=True)
+        if len(contacts) == 1:
+            axes = [axes]
     if ax is None:
         fig, axes = plt.subplots(len(contacts), 1, figsize=(12, 8), sharex=True)
         if len(contacts) == 1:

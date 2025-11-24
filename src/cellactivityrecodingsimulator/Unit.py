@@ -5,14 +5,16 @@ from .Template import BaseTemplate
 
 class Unit(BaseObject):
     def __init__(self):
-        
-        # セッターを使ってバリデーションを適用
+
         self.id = 0
         self.group = 0
 
         self.spikeTimeList = []
         self.spikeAmpList = []
         self.templateObject = BaseTemplate()
+        
+        # 各unitの活動電位信号を管理するプロパティ
+        self.signal = np.array([])
 
     def __str__(self):
         return f"Unit{self.id}({self.group}), [{self.x},{self.y},{self.z}]"
@@ -29,38 +31,6 @@ class Unit(BaseObject):
             if hasattr(settings, 'to_dict'):
                 settings = settings.to_dict()
             self.spikeTimeList = self._make_spike_time(settings)
-
-    def set_amplitudes(self, amplitude: List[float]=None, settings=None):
-        """スパイク振幅を設定する"""
-        if amplitude is not None:
-            self.spikeAmpList = amplitude
-        else:
-            # Settingsオブジェクトの場合は辞書に変換
-            if hasattr(settings, 'to_dict'):
-                settings = settings.to_dict()
-            self.spikeAmpList = [self._choice_spike_amplitude(settings) for _ in self.spikeTimeList]
-
-    def get_templateObject(self) -> BaseTemplate:
-        """テンプレートオブジェクトを取得する"""
-        return self.templateObject
-
-    def set_templateObject(self, template: BaseTemplate=None, settings=None):
-        """テンプレートオブジェクトを設定する"""
-        if template is not None:
-            self.templateObject = template
-        else:
-            self.templateObject = BaseTemplate.generate(settings)
-
-    @classmethod
-    def generate(cls, id: int, group: int, x: float, y: float, z: float) -> 'Unit':
-        """設定に基づいてユニットを生成する"""
-        unit = cls()
-        unit.id = id
-        unit.group = group
-        unit.x = x
-        unit.y = y
-        unit.z = z
-        return unit
 
     @classmethod
     def _make_spike_time(cls, settings: dict) -> List[int]:
@@ -87,22 +57,110 @@ class Unit(BaseObject):
             spike_times = np.cumsum(isi)
             return spike_times[spike_times < duration_samples].tolist()
 
+    def set_amplitudes(self, amplitude: List[float]=None, settings=None):
+        """スパイク振幅を設定する"""
+        if amplitude is not None:
+            self.spikeAmpList = amplitude
+        else:
+            # Settingsオブジェクトの場合は辞書に変換
+            if hasattr(settings, 'to_dict'):
+                settings = settings.to_dict()
+            self.spikeAmpList = self._make_spike_amplitudes(settings)
+
     @classmethod
-    def _choice_spike_amplitude(cls, settings: dict) -> float:
-        """スパイク振幅をランダムに選択する"""
-        amp_range = settings["spikeSettings"]
-        return np.random.uniform(amp_range["amplitudeMin"], amp_range["amplitudeMax"])
+    def _make_spike_amplitudes(cls, settings: dict) -> List[float]:
+        """スパイク振幅を生成する"""
+        amp_min = settings["spikeSettings"]["amplitudeMin"]
+        amp_max = settings["spikeSettings"]["amplitudeMax"]
+        amp_list = np.random.uniform(amp_min, amp_max, size=len(cls.spikeTimeList)).tolist()
+        return amp_list
+
+    def get_templateObject(self) -> BaseTemplate:
+        """テンプレートオブジェクトを取得する"""
+        return self.templateObject
+
+    def set_templateObject(self, template: BaseTemplate=None, settings=None):
+        """テンプレートオブジェクトを設定する"""
+        if template is not None:
+            self.templateObject = template
+        else:
+            self.templateObject = BaseTemplate.generate(settings)
+
+    def get_spike_times(self) -> List[int]:
+        return self.spikeTimeList
+
+    def get_spike_amplitudes(self) -> List[float]:
+        return self.spikeAmpList
+
+    def get_template(self) -> List[float]:
+        return self.templateObject.get_template()
+
+    def set_signal(self, signal: np.ndarray):
+        """活動電位信号を設定する"""
+        if isinstance(signal, list):
+            signal = np.array(signal)
+        self.signal = signal
+
+    def get_signal(self) -> np.ndarray:
+        """活動電位信号を取得する"""
+        return np.array(self.signal)
+
+    @classmethod
+    def generate(cls, id: int, group: int, x: float, y: float, z: float) -> 'Unit':
+        """設定に基づいてユニットを生成する"""
+        unit = cls()
+        unit.id = id
+        unit.group = group
+        unit.x = x
+        unit.y = y
+        unit.z = z
+        return unit
+
+    def generate_signal(self, settings):
+        """活動電位信号を生成する
+        
+        このunitの発火タイミングとテンプレートを使って、
+        長さduration*fsの信号を生成する
+        """
+        # Settingsオブジェクトの場合は辞書に変換
+        if hasattr(settings, 'to_dict'):
+            settings = settings.to_dict()
+        
+        # 信号を初期化
+        duration_samples = int(settings["baseSettings"]["duration"] * settings["baseSettings"]["fs"])
+        signal = np.zeros(duration_samples, dtype=np.float64)
+        
+        # テンプレートが空または無効な場合は空の信号を返す
+        spikeTemp = self.get_templateObject().get_template()
+        peak = self.templateObject.get_peak()
+        if len(spikeTemp) == 0:
+            self.set_signal(signal)
+            return signal
+
+        spikeTimes = self.get_spike_times()
+        spikeAmpList = self.get_spike_amplitudes()
+        
+        # 各スパイクを信号に追加
+        for spikeTime, spikeAmp in zip(spikeTimes, spikeAmpList):
+            start = int(spikeTime - peak)
+            end = int(start + len(spikeTemp))
+            if not (0 <= start and end <= len(signal)):
+                continue
+            signal[start:end] += spikeAmp * spikeTemp
+        
+        self.set_signal(signal)
+
 
     def to_dict(self):
-        return {
-            "id": self.id,
-            "group": self.group,
-            "position": [self.x, self.y, self.z],
-            "spikeTime": self.spikeTimeList,
-            "amplitude": self.spikeAmpList,
-            "template": self.templateObject.get_template(),
-        }
-
+            return {
+                "id": self.id,
+                "group": self.group,
+                "position": [self.x, self.y, self.z],
+                "spikeTime": self.spikeTimeList,
+                "amplitude": self.spikeAmpList,
+                "template": self.templateObject.get_template(),
+                "signal": self.signal,
+            }
     @classmethod
     def from_dict(cls, data: dict) -> "Unit":
         """辞書からUnitオブジェクトを作成する"""
@@ -135,13 +193,7 @@ class Unit(BaseObject):
         else:
             unit.templateObject = BaseTemplate().set_template(np.array([0.0]))
         
+        # 信号を設定
+        unit.signal = data.get("signal", np.array([]))
+        
         return unit
-
-    def get_spike_times(self) -> List[int]:
-        return self.spikeTimeList
-
-    def get_spike_amplitudes(self) -> List[float]:
-        return self.spikeAmpList
-
-    def get_template(self) -> List[float]:
-        return self.templateObject.get_template()

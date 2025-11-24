@@ -21,6 +21,13 @@ class BaseTemplate:
         """テンプレートを設定する"""
         self.template = template
 
+    def get_peak(self) -> list[float,int]:
+        """テンプレートのピーク値とサンプル数を取得する"""
+        abs_template = np.abs(self.template)
+        peak_value = np.max(abs_template)
+        peak_sample = np.argmax(abs_template)
+        return [peak_value, peak_sample]
+
     @staticmethod
     def _choose_value(settings: dict, parameter_name:str):
         param_value = settings.get(parameter_name)

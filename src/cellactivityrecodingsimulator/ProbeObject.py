@@ -11,6 +11,12 @@ class ProbeObject(Probe):
         super().__init__()
         self.contacts = contacts
 
+    def get_contacts_num(self):
+        return len(self.contacts)
+
+    def get_contacts(self):
+        return self.contacts
+
     @classmethod
     def load(cls, object: Union[Path, Probe, dict, None]) -> "ProbeObject":
         if object is None:
@@ -91,9 +97,3 @@ class ProbeObject(Probe):
             contacts.append(Contact.from_dict(contact_data))
         probe_object = ProbeObject(contacts)
         return probe_object
-
-    def get_contacts_num(self):
-        return len(self.contacts)
-
-    def get_contacts(self):
-        return self.contacts
