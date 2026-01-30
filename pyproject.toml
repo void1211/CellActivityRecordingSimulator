@@ -1,7 +1,7 @@
 [project]
 name = "cellactivityrecodingsimulator"
-version = "0.2.1"
-description = "Add your description here"
+version = "2.0.0"
+description = "Cell Activity Recording Simulator - Version 2 with improved structure"
 authors = [
     { name = "void1211", email = "g2154488@cc.kyoto-su.ac.jp" }
 ]
@@ -14,6 +14,7 @@ dependencies = [
     "spikeinterface>=0.103.0",
     "pytest>=8.4.2",
     "ipykernel>=7.0.1",
+    "PyQt5>=5.15.0",
 ]
 readme = "README.md"
 requires-python = ">= 3.10"
@@ -34,6 +35,7 @@ packages = ["src/cellactivityrecodingsimulator"]
 
 [tool.rye.scripts]
 main = "python main.py"
+gui = "python gui_main.py"
 
 [tool.pytest.ini_options]
 testpaths = ["src/cellactivityrecodingsimulator"]

@@ -1,0 +1,230 @@
+"""I/O utilities for saving and loading recording data."""
+
+import json
+import numpy as np
+from pathlib import Path
+import logging
+from typing import List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..models.unit import Unit
+    from ..models.contact import Contact
+
+from probeinterface import Probe
+
+
+def save_recording_data(
+    path: Path,
+    units: "List[Unit]",
+    contacts: "List[Contact]",
+    noise_units: "Optional[List[Unit]]" = None,
+    fs: Optional[float] = None,
+    probe: Optional[Probe] = None,
+) -> None:
+    """Save recording data to files.
+    
+    Args:
+        path: Directory path for saving
+        units: List of ground truth units
+        contacts: List of recording contacts
+        noise_units: Optional list of background noise units
+        fs: Sampling frequency
+        probe: Optional probe object
+    """
+    logging.info(f"データ保存開始: {path}")
+
+    # Create directory if it doesn't exist
+    if not path.exists():
+        logging.warning(f"保存先ディレクトリが存在しません: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+        logging.info(f"保存先ディレクトリを作成しました: {path}")
+
+    # Extract signals
+    signal_raw = np.array([contact.get_signal("raw") for contact in contacts])
+    signal_noise = np.array([contact.get_signal("noise") for contact in contacts])
+    signal_filtered = np.array([contact.get_signal("filtered", fs=fs) for contact in contacts])
+    signal_power_noise = np.array([contact.get_signal("power") for contact in contacts])
+    signal_drift = np.array([contact.get_signal("drift") for contact in contacts])
+    signal_bg_noise = np.array([contact.get_signal("background") for contact in contacts])
+    signal_spike = np.array([contact.get_signal("spike") for contact in contacts])
+
+    # Group information
+    group = np.array([unit.group for unit in units], dtype=object)
+
+    # Convert to int16
+    signal_raw_int16 = signal_raw.astype(np.int16)
+    signal_noise_int16 = signal_noise.astype(np.int16)
+    signal_filtered_int16 = signal_filtered.astype(np.int16)
+    signal_power_noise_int16 = signal_power_noise.astype(np.int16)
+    signal_drift_int16 = signal_drift.astype(np.int16)
+    signal_bg_noise_int16 = signal_bg_noise.astype(np.int16)
+    signal_spike_int16 = signal_spike.astype(np.int16)
+
+    # Save as .npy files
+    np.save(path / "signalRaw.npy", signal_raw_int16)
+    np.save(path / "signalNoise.npy", signal_noise_int16)
+    np.save(path / "signalFiltered.npy", signal_filtered_int16)
+    np.save(path / "signalPowerNoise.npy", signal_power_noise_int16)
+    np.save(path / "signalDrift.npy", signal_drift_int16)
+    np.save(path / "signalBGNoise.npy", signal_bg_noise_int16)
+    np.save(path / "signalSpike.npy", signal_spike_int16)
+    np.save(path / "group.npy", group)
+
+    # Save as binary files
+    try:
+        with open(str(path / "signalRaw.bin"), "wb") as f:
+            signal_raw_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalNoise.bin"), "wb") as f:
+            signal_noise_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalFiltered.bin"), "wb") as f:
+            signal_filtered_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalPowerNoise.bin"), "wb") as f:
+            signal_power_noise_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalDrift.bin"), "wb") as f:
+            signal_drift_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalBGNoise.bin"), "wb") as f:
+            signal_bg_noise_int16.reshape((1, -1), order="F").tofile(f)
+        with open(str(path / "signalSpike.bin"), "wb") as f:
+            signal_spike_int16.reshape((1, -1), order="F").tofile(f)
+    except PermissionError as e:
+        logging.error(f"ファイルが他のプログラムで開かれています: {e}")
+        logging.error("ファイルを閉じてから再実行してください")
+        raise
+    except OSError as e:
+        logging.error(f"ファイル保存でエラーが発生しました: {e}")
+        raise
+
+    # Extract unit data
+    unit_ids = []
+    unit_positions = []
+    spike_times = []
+    spike_amps = []
+    spike_temps = []
+    for unit in units:
+        unit_ids.append(unit.id)
+        unit_positions.append([unit.x, unit.y, unit.z])
+        spike_times.append(unit.spike_time_list)
+        spike_amps.append(unit.spike_amp_list)
+        spike_temps.append(unit.get_template().tolist())
+
+    unit_ids = np.array(unit_ids)
+    unit_positions = np.array(unit_positions)
+    spike_times = np.array(spike_times, dtype=object)
+    spike_amps = np.array(spike_amps, dtype=object)
+    spike_temps = np.array(spike_temps, dtype=object)
+
+    # Extract contact data
+    contact_ids = []
+    contact_positions = []
+    for contact in contacts:
+        contact_ids.append(contact.id)
+        contact_positions.append([contact.x, contact.y, contact.z])
+
+    contact_ids = np.array(contact_ids)
+    contact_positions = np.array(contact_positions)
+
+    # Save arrays
+    np.save(path / "unit_ids.npy", unit_ids)
+    np.save(path / "unit_positions.npy", unit_positions)
+    np.save(path / "contact_ids.npy", contact_ids)
+    np.save(path / "contact_positions.npy", contact_positions)
+    np.save(path / "spike_times.npy", spike_times)
+    np.save(path / "spike_amplitudes.npy", spike_amps)
+    np.save(path / "spike_templates.npy", spike_temps)
+
+    # Save probe data
+    save_probe_data(path, contacts)
+
+    # Save noise units if available
+    if noise_units is not None:
+        noise_unit_ids = []
+        noise_unit_positions = []
+        noise_spike_times = []
+        noise_spike_amps = []
+        noise_spike_temps = []
+        for noise_unit in noise_units:
+            noise_unit_ids.append(noise_unit.id)
+            noise_unit_positions.append([noise_unit.x, noise_unit.y, noise_unit.z])
+            noise_spike_times.append(noise_unit.spike_time_list)
+            noise_spike_amps.append(noise_unit.spike_amp_list)
+            noise_spike_temps.append(noise_unit.get_template().tolist())
+
+        noise_unit_ids = np.array(noise_unit_ids)
+        noise_unit_positions = np.array(noise_unit_positions)
+        noise_spike_times = np.array(noise_spike_times, dtype=object)
+        noise_spike_amps = np.array(noise_spike_amps, dtype=object)
+        noise_spike_temps = np.array(noise_spike_temps, dtype=object)
+
+        np.save(path / "noise_unit_ids.npy", noise_unit_ids)
+        np.save(path / "noise_unit_positions.npy", noise_unit_positions)
+        np.save(path / "noise_unit_spike_times.npy", noise_spike_times)
+        np.save(path / "noise_unit_spike_amplitudes.npy", noise_spike_amps)
+        np.save(path / "noise_unit_spike_templates.npy", noise_spike_temps)
+
+
+def convert_contacts_for_kilosort(contacts: "List[Contact]") -> dict:
+    """Convert contacts to Kilosort probe format.
+    
+    Args:
+        contacts: List of Contact objects
+        
+    Returns:
+        Dictionary with Kilosort probe format
+    """
+    # Create channel map
+    chan_map = [int(contact.id) for contact in contacts]
+    if min(chan_map) != 0:
+        chan_map = [chan_map[i] - min(chan_map) for i in range(len(chan_map))]
+    
+    # Extract coordinates
+    xc = [float(contact.x) for contact in contacts]
+    yc = [float(contact.y) for contact in contacts]
+
+    # Set kcoords (probe groups, default all 1)
+    kcoords = [0] * len(contacts)
+
+    # Set channel count
+    n_chan = int(len(contacts))
+
+    probe = {
+        'chanMap': chan_map,
+        'xc': xc,
+        'yc': yc,
+        'kcoords': kcoords,
+        'n_chan': n_chan,
+    }
+    return probe
+
+
+def save_probe_data(path: Path, contacts: "List[Contact]") -> None:
+    """Save contacts in Kilosort probe format.
+    
+    Args:
+        path: Directory path
+        contacts: List of Contact objects
+    """
+    probe = convert_contacts_for_kilosort(contacts)
+    
+    try:
+        with open(str(path / "KS_probe.json"), "w") as f:
+            json.dump(probe, f, indent=2)
+    except PermissionError as e:
+        logging.error(f"KS_probe.jsonファイルが他のプログラムで開かれています: {e}")
+        logging.error("ファイルを閉じてから再実行してください")
+        raise
+    except OSError as e:
+        logging.error(f"KS_probe.jsonファイル保存でエラーが発生しました: {e}")
+        raise
+
+
+def load_recording_data(path: Path) -> dict:
+    """Load recording data from files.
+    
+    Args:
+        path: Directory path containing saved data
+        
+    Returns:
+        Dictionary with loaded data
+    """
+    # This is a placeholder - implement as needed
+    raise NotImplementedError("load_recording_data not yet implemented")

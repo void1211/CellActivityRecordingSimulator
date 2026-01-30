@@ -57,7 +57,7 @@ def parse_args():
 # # sys.path.insert(1, str(Path("C:/Users/tanaka-users/tlab/tlab_yasui/2025/simulations")))
 
 # メインプログラムをインポートして実行
-from cellactivityrecodingsimulator.main import main
+from cellactivityrecodingsimulator.core.cli import main
 
 if __name__ == "__main__":
     args = parse_args()

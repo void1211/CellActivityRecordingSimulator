@@ -1,0 +1,8 @@
+# uv設定ファイル
+# anacondaを使わず、uvが管理するPythonを使用する設定
+
+# Pythonの優先順位を設定（uvが管理するPythonを優先）
+python-preference = "only-managed"
+
+# Pythonバージョンを指定（.python-versionファイルの値を使用）
+# この設定により、uvは指定されたバージョンのPythonを使用します
