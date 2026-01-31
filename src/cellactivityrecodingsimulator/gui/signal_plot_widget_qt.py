@@ -7,35 +7,23 @@ from pathlib import Path
 try:
     from PyQt5.QtWidgets import (
         QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel,
-        QSlider, QDoubleSpinBox, QComboBox, QPushButton
+        QSlider, QDoubleSpinBox, QComboBox, QPushButton, QShortcut
     )
-    from PyQt5.QtCore import Qt
+    from PyQt5.QtCore import Qt, QTimer
+    from PyQt5.QtGui import QKeySequence
     from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
     from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
     from matplotlib.figure import Figure
     PYQT_AVAILABLE = True
-    PYQT_VERSION = 5
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel,
-            QSlider, QDoubleSpinBox, QComboBox, QPushButton
-        )
-        from PyQt6.QtCore import Qt
-        from matplotlib.backends.backend_qt6agg import FigureCanvasQTAgg as FigureCanvas
-        from matplotlib.backends.backend_qt6agg import NavigationToolbar2QT as NavigationToolbar
-        from matplotlib.figure import Figure
-        PYQT_AVAILABLE = True
-        PYQT_VERSION = 6
-    except ImportError:
-        PYQT_AVAILABLE = False
-        PYQT_VERSION = None
-        # Set QLabel to None if PyQt is not available
-        QLabel = None
+    PYQT_AVAILABLE = False
+    QLabel = None
 
 if PYQT_AVAILABLE:
     import matplotlib.pyplot as plt
     from matplotlib.colors import TwoSlopeNorm
+    from matplotlib.patches import Rectangle
+    from matplotlib.cm import ScalarMappable
 
 
 class SignalPlotWidget(QWidget):
@@ -50,26 +38,10 @@ class SignalPlotWidget(QWidget):
         super().__init__(parent)
         
         if not PYQT_AVAILABLE:
-            # Create a simple error message widget
-            try:
-                from PyQt5.QtWidgets import QLabel as ErrorLabel, QVBoxLayout as ErrorLayout
-            except ImportError:
-                try:
-                    from PyQt6.QtWidgets import QLabel as ErrorLabel, QVBoxLayout as ErrorLayout
-                except ImportError:
-                    return
-            
-            error_label = ErrorLabel("matplotlib または PyQt が利用できません")
-            try:
-                from PyQt5.QtCore import Qt as ErrorQt
-            except ImportError:
-                try:
-                    from PyQt6.QtCore import Qt as ErrorQt
-                except ImportError:
-                    ErrorQt = None
-            
-            if ErrorQt is not None:
-                error_label.setAlignment(ErrorQt.AlignCenter)
+            from PyQt5.QtWidgets import QLabel as ErrorLabel, QVBoxLayout as ErrorLayout
+            from PyQt5.QtCore import Qt as ErrorQt
+            error_label = ErrorLabel("matplotlib または PyQt5 が利用できません")
+            error_label.setAlignment(ErrorQt.AlignCenter)
             layout = ErrorLayout(self)
             layout.addWidget(error_label)
             return
@@ -84,6 +56,12 @@ class SignalPlotWidget(QWidget):
         # Time window settings
         self.time_window_duration: float = 1.0  # seconds
         self.time_start: float = 0.0  # seconds
+
+        # プロット更新の軽量化: 表示中タブのみ描画・スライダーはスロットリング
+        self._spatial_cache: Optional[Dict[str, Any]] = None  # Spatial colormap のレイアウトキャッシュ
+        self._update_throttle_timer = QTimer(self)
+        self._update_throttle_timer.setSingleShot(True)
+        self._update_throttle_timer.timeout.connect(self._update_plots)
         
         # Signal type to filename mapping
         self.signal_type_map = {
@@ -115,8 +93,9 @@ class SignalPlotWidget(QWidget):
         # Time window controls
         control_layout.addWidget(QLabel("Window (s):"))
         self.window_duration_spin = QDoubleSpinBox()
-        self.window_duration_spin.setRange(0.01, 10.0)
-        self.window_duration_spin.setSingleStep(0.1)
+        self.window_duration_spin.setRange(0.001, 10.0)  # min 1 ms
+        self.window_duration_spin.setDecimals(3)  # 0.001 s (1 ms) を表示するため
+        self.window_duration_spin.setSingleStep(0.001)
         self.window_duration_spin.setValue(self.time_window_duration)
         self.window_duration_spin.valueChanged.connect(self._on_window_duration_changed)
         control_layout.addWidget(self.window_duration_spin)
@@ -129,6 +108,19 @@ class SignalPlotWidget(QWidget):
         self.time_start_spin.valueChanged.connect(self._on_time_start_changed)
         control_layout.addWidget(self.time_start_spin)
         
+        # キー送り: →/←で時間を進退。ステップは窓幅に対する倍率（1.0=1窓分）
+        control_layout.addWidget(QLabel("Step (win):"))
+        self.key_step_spin = QDoubleSpinBox()
+        self.key_step_spin.setRange(0.01, 10.0)
+        self.key_step_spin.setDecimals(2)
+        self.key_step_spin.setValue(1.0)
+        self.key_step_spin.setToolTip("→/←キーで送る量（窓幅の倍率。1.0=1窓分）")
+        control_layout.addWidget(self.key_step_spin)
+        self._key_right_shortcut = QShortcut(QKeySequence(Qt.Key_Right), self, context=Qt.WidgetWithChildrenShortcut)
+        self._key_right_shortcut.activated.connect(self._on_key_step_forward)
+        self._key_left_shortcut = QShortcut(QKeySequence(Qt.Key_Left), self, context=Qt.WidgetWithChildrenShortcut)
+        self._key_left_shortcut.activated.connect(self._on_key_step_back)
+        
         main_layout.addLayout(control_layout)
         
         # Time slider
@@ -139,8 +131,9 @@ class SignalPlotWidget(QWidget):
         self.time_slider.valueChanged.connect(self._on_slider_changed)
         main_layout.addWidget(self.time_slider)
         
-        # Tab widget for different views
+        # Tab widget for different views（表示中タブのみ描画するため切り替え時に再描画）
         self.tab_widget = QTabWidget()
+        self.tab_widget.currentChanged.connect(self._update_plots)
         main_layout.addWidget(self.tab_widget)
         
         # Create tabs
@@ -226,6 +219,7 @@ class SignalPlotWidget(QWidget):
             probe_data: Dictionary with probe configuration (id, x, y, z lists)
         """
         self.probe_data = probe_data
+        self._spatial_cache = None  # レイアウト変更のためキャッシュ無効化
         self._update_plots()
     
     def _on_signal_type_changed(self, signal_type: str):
@@ -281,22 +275,55 @@ class SignalPlotWidget(QWidget):
         self._update_plots()
     
     def _on_slider_changed(self, value: int):
-        """Handle slider change."""
+        """Handle slider change（スロットリングで連続ドラッグ時の負荷を軽減）."""
         self.time_start = value / 100.0
         self.time_start_spin.blockSignals(True)
         self.time_start_spin.setValue(self.time_start)
         self.time_start_spin.blockSignals(False)
+        self._update_throttle_timer.start(50)  # 50ms まとめてから 1 回だけ更新
+    
+    def _on_key_step_forward(self):
+        """→キー: 時間を Step (窓幅倍率) だけ進める."""
+        if self.signal_data is None or self.signal_data.shape[1] == 0:
+            return
+        total_duration = self.signal_data.shape[1] / self.fs
+        max_start = max(0, total_duration - self.time_window_duration)
+        step = self.key_step_spin.value() * self.time_window_duration  # 窓幅に対する倍率
+        self.time_start = min(self.time_start + step, max_start)
+        self.time_start_spin.blockSignals(True)
+        self.time_start_spin.setValue(self.time_start)
+        self.time_start_spin.blockSignals(False)
+        self.time_slider.blockSignals(True)
+        self.time_slider.setValue(int(self.time_start * 100))
+        self.time_slider.blockSignals(False)
+        self._update_plots()
+    
+    def _on_key_step_back(self):
+        """←キー: 時間を Step (窓幅倍率) だけ戻す."""
+        step = self.key_step_spin.value() * self.time_window_duration  # 窓幅に対する倍率
+        self.time_start = max(0.0, self.time_start - step)
+        self.time_start_spin.blockSignals(True)
+        self.time_start_spin.setValue(self.time_start)
+        self.time_start_spin.blockSignals(False)
+        self.time_slider.blockSignals(True)
+        self.time_slider.setValue(int(self.time_start * 100))
+        self.time_slider.blockSignals(False)
         self._update_plots()
     
     def _update_plots(self):
-        """Update waveform, colormap, and spatial colormap plots."""
+        """表示中のタブのみ更新して負荷を軽減する."""
+        if not getattr(self, "waveform_canvas", None):
+            return
         if self.signal_data is None:
             self._clear_plots()
             return
-        
-        self._plot_waveform()
-        self._plot_colormap()
-        self._plot_spatial_colormap()
+        idx = self.tab_widget.currentIndex()
+        if idx == 0:
+            self._plot_waveform()
+        elif idx == 1:
+            self._plot_colormap()
+        else:
+            self._plot_spatial_colormap()
     
     def _plot_waveform(self):
         """Plot signal waveforms."""
@@ -304,7 +331,7 @@ class SignalPlotWidget(QWidget):
         fig.clear()
         
         if self.signal_data is None or self.signal_data.shape[0] == 0:
-            self.waveform_canvas.draw()
+            self.waveform_canvas.draw_idle()
             return
         
         ax = fig.add_subplot(111)
@@ -315,7 +342,7 @@ class SignalPlotWidget(QWidget):
         end_sample = min(end_sample, self.signal_data.shape[1])
         
         if start_sample >= end_sample:
-            self.waveform_canvas.draw()
+            self.waveform_canvas.draw_idle()
             return
         
         # Extract time window
@@ -335,13 +362,9 @@ class SignalPlotWidget(QWidget):
                 ax.text(time_samples[0] - self.time_window_duration * 0.02, y_offset, f'Ch{i+1}', 
                        verticalalignment='center', fontsize=8)
         
-        ax.set_xlabel('Time (s)')
-        ax.set_ylabel('Amplitude (with offset)')
-        ax.set_title(f'{self.signal_type.capitalize()} Signal Waveforms')
         ax.grid(True, alpha=0.3)
-        
-        fig.tight_layout()
-        self.waveform_canvas.draw()
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.98, bottom=0.02)
+        self.waveform_canvas.draw_idle()
     
     def _plot_colormap(self):
         """Plot signal as colormap."""
@@ -349,7 +372,7 @@ class SignalPlotWidget(QWidget):
         fig.clear()
         
         if self.signal_data is None or self.signal_data.shape[0] == 0:
-            self.colormap_canvas.draw()
+            self.colormap_canvas.draw_idle()
             return
         
         ax = fig.add_subplot(111)
@@ -360,7 +383,7 @@ class SignalPlotWidget(QWidget):
         end_sample = min(end_sample, self.signal_data.shape[1])
         
         if start_sample >= end_sample:
-            self.colormap_canvas.draw()
+            self.colormap_canvas.draw_idle()
             return
         
         # Extract time window
@@ -377,120 +400,142 @@ class SignalPlotWidget(QWidget):
         if vmax > 0:
             im.set_clim(-vmax, vmax)
         
-        ax.set_xlabel('Time (s)')
-        ax.set_ylabel('Channel')
-        ax.set_title(f'{self.signal_type.capitalize()} Signal Colormap')
-        
-        # Add colorbar
-        fig.colorbar(im, ax=ax, label='Amplitude')
-        
-        fig.tight_layout()
-        self.colormap_canvas.draw()
+        fig.colorbar(im, ax=ax, label='Amplitude', orientation='horizontal', shrink=0.8, pad=0.12)
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.92, bottom=0.18)
+        self.colormap_canvas.draw_idle()
     
     def _plot_spatial_colormap(self):
-        """Plot signal as colormap arranged by electrode spatial positions."""
+        """電極配置に合わせて固定でボックスを並べ、各ボックスの塗りつぶし色を
+        そのチャンネルの（現在時間窓の中心サンプルでの）値でカラーマッピングする。
+        レイアウトが変わらないときは色だけ更新して軽量化。
+        """
         fig = self.spatial_colormap_canvas.figure
-        fig.clear()
-        
         if self.signal_data is None or self.signal_data.shape[0] == 0:
-            self.spatial_colormap_canvas.draw()
+            fig.clear()
+            self.spatial_colormap_canvas.draw_idle()
             return
-        
         if self.probe_data is None:
-            # Fallback to regular colormap if probe data not available
+            fig.clear()
             ax = fig.add_subplot(111)
-            ax.text(0.5, 0.5, 'Probe configuration not available', 
+            ax.text(0.5, 0.5, 'Probe configuration not available',
                    horizontalalignment='center', verticalalignment='center',
                    transform=ax.transAxes, fontsize=12)
-            ax.set_title('Spatial Colormap (Probe data required)')
-            fig.tight_layout()
-            self.spatial_colormap_canvas.draw()
+            fig.subplots_adjust(left=0.02, right=0.98, top=0.98, bottom=0.02)
+            self.spatial_colormap_canvas.draw_idle()
+            self._spatial_cache = None
             return
-        
-        ax = fig.add_subplot(111)
-        
-        # Calculate time range
+
         start_sample = int(self.time_start * self.fs)
         end_sample = int((self.time_start + self.time_window_duration) * self.fs)
         end_sample = min(end_sample, self.signal_data.shape[1])
-        
         if start_sample >= end_sample:
-            self.spatial_colormap_canvas.draw()
+            if self._spatial_cache is None:
+                fig.clear()
+            self.spatial_colormap_canvas.draw_idle()
             return
-        
-        # Extract time window
-        time_samples = np.arange(start_sample, end_sample) / self.fs
+
         signal_window = self.signal_data[:, start_sample:end_sample]
-        
-        # Get probe positions
+        num_channels = signal_window.shape[0]
+        num_samples = signal_window.shape[1]
+        center_idx = num_samples // 2
+        values = signal_window[:, center_idx]
+        time_center_s = (start_sample + center_idx) / self.fs
+
         probe_ids = self.probe_data.get("id", [])
-        probe_x = np.array(self.probe_data.get("x", []))
-        probe_y = np.array(self.probe_data.get("y", []))
-        probe_z = np.array(self.probe_data.get("z", []))
-        
-        if len(probe_ids) != signal_window.shape[0]:
-            # Mismatch between signal channels and probe contacts
-            ax.text(0.5, 0.5, f'Channel count mismatch\nSignal: {signal_window.shape[0]}, Probe: {len(probe_ids)}', 
+        probe_x = np.array(self.probe_data.get("x", []), dtype=float)
+        probe_y = np.array(self.probe_data.get("y", []), dtype=float)
+        probe_z = np.array(self.probe_data.get("z", []), dtype=float)
+        if len(probe_ids) != num_channels:
+            fig.clear()
+            ax = fig.add_subplot(111)
+            ax.text(0.5, 0.5,
+                   f'Channel count mismatch\nSignal: {num_channels}, Probe: {len(probe_ids)}',
                    horizontalalignment='center', verticalalignment='center',
                    transform=ax.transAxes, fontsize=12)
-            ax.set_title('Spatial Colormap (Channel mismatch)')
-            fig.tight_layout()
-            self.spatial_colormap_canvas.draw()
+            fig.subplots_adjust(left=0.02, right=0.98, top=0.98, bottom=0.02)
+            self.spatial_colormap_canvas.draw_idle()
+            self._spatial_cache = None
             return
-        
-        # Determine which dimension to use for spatial arrangement
-        # Typically, electrodes are arranged along Y (depth) or Z axis
-        y_range = np.max(probe_y) - np.min(probe_y) if len(probe_y) > 0 else 0
-        z_range = np.max(probe_z) - np.min(probe_z) if len(probe_z) > 0 else 0
-        
-        # Use Y if it has more variation, otherwise use Z
-        if y_range > z_range and y_range > 0:
-            # Arrange by Y position (depth)
-            spatial_positions = probe_y
-            spatial_label = 'Y Position (μm)'
-        elif z_range > 0:
-            # Arrange by Z position
-            spatial_positions = probe_z
-            spatial_label = 'Z Position (μm)'
+
+        # データそのまま。カラーバーはデータ全体の min/max ±10 で対称（0 中心）
+        data_min = float(self.signal_data.min()) - 10.0
+        data_max = float(self.signal_data.max()) + 10.0
+        vmin_fixed = min(data_min, 0)
+        vmax_fixed = max(data_max, 0)
+        if vmin_fixed >= vmax_fixed:
+            vmin_fixed, vmax_fixed = -1.0, 1.0
+        norm_fixed = TwoSlopeNorm(vmin=vmin_fixed, vcenter=0, vmax=vmax_fixed)
+
+        layout_key = (num_channels, tuple(probe_x.tolist()), tuple(probe_y.tolist()), tuple(probe_z.tolist()))
+        cache = self._spatial_cache
+        if cache is not None and cache.get("layout_key") == layout_key:
+            # レイアウト同一 → 色だけ更新
+            rects = cache["rects"]
+            cmap = cache["cmap"]
+            for i, rect in enumerate(rects):
+                if i < len(values):
+                    rect.set_facecolor(cmap(norm_fixed(values[i])))
+            self.spatial_colormap_canvas.draw_idle()
+            return
+
+        fig.clear()
+        ax = fig.add_subplot(111)
+        # 電極配置は Y 軸に長いので、横軸を Y（左が Y=0）、縦軸を X にする
+        horiz = probe_y  # 横軸 = Y
+        vert = probe_x   # 縦軸 = X
+        if len(probe_z) == len(probe_y) and np.ptp(probe_z) > np.ptp(probe_y):
+            horiz = probe_z  # Z の変化が大きい場合は横軸に Z
+        all_pos = np.column_stack([horiz, vert])
+        min_dist = np.inf
+        for i in range(len(all_pos)):
+            for j in range(i + 1, len(all_pos)):
+                d = np.linalg.norm(all_pos[i] - all_pos[j])
+                if d > 0:
+                    min_dist = min(min_dist, d)
+        if np.isfinite(min_dist) and min_dist > 0:
+            box_size = min_dist * 0.8
         else:
-            # Fallback: use channel index
-            spatial_positions = np.arange(len(probe_ids))
-            spatial_label = 'Channel Index'
-        
-        # Sort channels by spatial position (descending order for depth: deeper electrodes at bottom)
-        # For Y position, typically deeper = larger Y value, so we want descending order
-        sort_indices = np.argsort(spatial_positions)[::-1]  # Reverse for descending order
-        sorted_signal = signal_window[sort_indices, :]
-        sorted_positions = spatial_positions[sort_indices]
-        
-        # Create colormap with proper aspect ratio
-        # Use 'lower' origin so that smaller Y values (shallower) are at top
-        im = ax.imshow(sorted_signal, aspect='auto', origin='lower',
-                      extent=[time_samples[0], time_samples[-1], 
-                             sorted_positions[-1], sorted_positions[0]],  # Reversed for proper display
-                      cmap='RdBu_r', interpolation='nearest')
-        
-        # Use symmetric colormap normalization
-        vmax = np.max(np.abs(sorted_signal))
-        if vmax > 0:
-            im.set_clim(-vmax, vmax)
-        
-        ax.set_xlabel('Time (s)')
-        ax.set_ylabel(spatial_label)
-        ax.set_title(f'{self.signal_type.capitalize()} Signal - Spatial Arrangement')
-        
-        # Add colorbar
-        cbar = fig.colorbar(im, ax=ax, label='Amplitude')
+            box_size = max(np.ptp(horiz), np.ptp(vert), 1.0) * 0.1 if (np.ptp(horiz) > 0 or np.ptp(vert) > 0) else 10.0
+        cmap = plt.get_cmap('RdBu_r')
+        for i in range(num_channels):
+            color = cmap(norm_fixed(values[i]))
+            # 描画座標 (横, 縦) = (horiz, vert)、左が Y=0 になるよう xlim で設定
+            rect = Rectangle(
+                (horiz[i] - box_size / 2, vert[i] - box_size / 2),
+                box_size, box_size,
+                facecolor=color, edgecolor='gray', linewidth=0.5
+            )
+            ax.add_patch(rect)
+        ax.set_aspect('equal')
+        margin = box_size * 0.5
+        x_left = min(0.0, float(np.min(horiz)) - margin)
+        x_right = float(np.max(horiz)) + margin
+        ax.set_xlim(x_left, x_right)
+        ax.autoscale_view(scalex=False, scaley=True)
+        sm = ScalarMappable(cmap=cmap, norm=norm_fixed)
+        sm.set_array([])
+        cbar = fig.colorbar(sm, ax=ax, label='Amplitude', orientation='horizontal', shrink=0.8, pad=0.12)
         cbar.ax.tick_params(labelsize=8)
-        
-        fig.tight_layout()
-        self.spatial_colormap_canvas.draw()
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.92, bottom=0.18)
+        self._spatial_cache = {
+            "layout_key": layout_key,
+            "rects": list(ax.patches),
+            "ax": ax,
+            "sm": sm,
+            "cbar": cbar,
+            "cmap": cmap,
+        }
+        self.spatial_colormap_canvas.draw_idle()
     
     def _clear_plots(self):
         """Clear all plots."""
-        self.waveform_canvas.figure.clear()
-        self.waveform_canvas.draw()
-        self.colormap_canvas.figure.clear()
-        self.colormap_canvas.draw()
-        self.spatial_colormap_canvas.figure.clear()
-        self.spatial_colormap_canvas.draw()
+        self._spatial_cache = None
+        if getattr(self, "waveform_canvas", None):
+            self.waveform_canvas.figure.clear()
+            self.waveform_canvas.draw_idle()
+        if getattr(self, "colormap_canvas", None):
+            self.colormap_canvas.figure.clear()
+            self.colormap_canvas.draw_idle()
+        if getattr(self, "spatial_colormap_canvas", None):
+            self.spatial_colormap_canvas.figure.clear()
+            self.spatial_colormap_canvas.draw_idle()

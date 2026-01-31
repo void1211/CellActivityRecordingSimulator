@@ -23,6 +23,11 @@ requires-python = ">= 3.10"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.uv]
+# Windows 用の wheel が必須になるため、PyQt5 は Windows 用単体 wheel が選ばれ、
+# pyqt5-qt5（Linux/macOS 専用・Windows に wheel なし）がインストール対象から外れる
+required-environments = ["sys_platform == 'win32'"]
+
 [tool.rye]
 managed = true
 dev-dependencies = []
