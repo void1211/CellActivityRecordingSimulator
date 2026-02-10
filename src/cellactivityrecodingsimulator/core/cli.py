@@ -178,3 +178,9 @@ def main(project_root: Path, args: argparse.Namespace) -> None:
         
     except Exception as e:
         logging.error(f"メイン処理でエラー発生: {e}", exc_info=True)
+
+
+def main_entry() -> None:
+    """Entry point for the installed 'cars' command. Uses current directory as project root."""
+    args = parse_args()
+    main(project_root=Path.cwd(), args=args)

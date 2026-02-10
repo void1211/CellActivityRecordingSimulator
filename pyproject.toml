@@ -5,20 +5,48 @@ description = "Cell Activity Recording Simulator - Version 2 with improved struc
 authors = [
     { name = "void1211", email = "g2154488@cc.kyoto-su.ac.jp" }
 ]
+readme = "README.md"
+requires-python = ">= 3.10"
+
+# 最小インストール: シミュレーションコアのみ（GUI なし）
 dependencies = [
     "pydantic>=2.11.7",
     "numpy<2.3",
-    "matplotlib>=3.8,<3.9",
     "scipy>=1.15.3",
     "chardet>=5.2.0",
-    "spikeinterface>=0.103.0",
-    "pytest>=8.4.2",
-    "ipykernel>=7.0.1",
+    "probeinterface",
+]
+
+# オプション: GUI 付きフル版
+[project.optional-dependencies]
+gui = [
     "PyQt5>=5.15.0",
+    "matplotlib>=3.8",
+]
+# SpikeInterface による ground truth Sorting 保存
+si = [
+    "spikeinterface>=0.103.0",
+]
+# GPU ノイズ計算 (CuPy)
+gpu = [
     "cupy-cuda12x>=13.6.0",
 ]
-readme = "README.md"
-requires-python = ">= 3.10"
+# 開発・テスト用
+dev = [
+    "pytest>=8.4.2",
+    "ipykernel>=7.0.1",
+]
+# 一式 (gui + si + gpu)
+all = [
+    "PyQt5>=5.15.0",
+    "matplotlib>=3.8,<3.9",
+    "spikeinterface>=0.103.0",
+    "cupy-cuda12x>=13.6.0",
+]
+
+[project.scripts]
+cars = "cellactivityrecodingsimulator.core.cli:main_entry"
+cars-gui = "cellactivityrecodingsimulator.gui.main_window_qt:main"
 
 [build-system]
 requires = ["hatchling"]

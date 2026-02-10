@@ -1295,10 +1295,10 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    """Entry point for main window app."""
+    """Entry point for main window app (cars-gui command)."""
     if not PYQT_AVAILABLE:
-        print("エラー: PyQt5がインストールされていません")
-        print("インストール方法: pip install PyQt5")
+        print("エラー: GUI 用の依存がインストールされていません")
+        print("インストール方法: pip install cellactivityrecodingsimulator[gui]")
         sys.exit(1)
     
     try:
