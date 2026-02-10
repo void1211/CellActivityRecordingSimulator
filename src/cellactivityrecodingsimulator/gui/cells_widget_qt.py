@@ -11,20 +11,10 @@ try:
         QHeaderView, QMessageBox, QSpinBox, QDoubleSpinBox, QDialog,
         QFormLayout, QDialogButtonBox
     )
-    from PyQt5.QtCore import Qt
+    from PyQt5.QtCore import Qt, QSettings
     PYQT_AVAILABLE = True
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-            QPushButton, QTableWidget, QTableWidgetItem,
-            QHeaderView, QMessageBox, QSpinBox, QDoubleSpinBox, QDialog,
-            QFormLayout, QDialogButtonBox
-        )
-        from PyQt6.QtCore import Qt
-        PYQT_AVAILABLE = True
-    except ImportError:
-        PYQT_AVAILABLE = False
+    PYQT_AVAILABLE = False
 
 
 class CellsWidget(QWidget):
@@ -168,22 +158,58 @@ class CellsWidget(QWidget):
         }
     
     def generate_random(self, num_cells: int, x_min: float, x_max: float,
-                       y_min: float, y_max: float, z_min: float, z_max: float):
-        """Generate random cell positions.
+                       y_min: float, y_max: float, z_min: float, z_max: float,
+                       cell_body_radius_um: float = 7.5):
+        """Generate random cell positions with no soma overlap.
         
         Args:
             num_cells: Number of cells to generate
             x_min, x_max: X coordinate range
             y_min, y_max: Y coordinate range
             z_min, z_max: Z coordinate range
+            cell_body_radius_um: Soma radius (μm). Minimum center-to-center distance = 2 * this.
         """
         import random
         
-        ids = list(range(1, num_cells + 1))
-        xs = [random.uniform(x_min, x_max) for _ in range(num_cells)]
-        ys = [random.uniform(y_min, y_max) for _ in range(num_cells)]
-        zs = [random.uniform(z_min, z_max) for _ in range(num_cells)]
+        min_distance = 2.0 * cell_body_radius_um
+        xs, ys, zs = [], [], []
+        max_attempts_per_cell = 5000
+        volume = (x_max - x_min) * (y_max - y_min) * (z_max - z_min)
+        min_volume_per_cell = (4.0 / 3.0) * 3.14159 * (cell_body_radius_um ** 3)
+        if volume / num_cells < min_volume_per_cell * 2:
+            QMessageBox.warning(
+                self, "注意",
+                "範囲に対して細胞数が多すぎる可能性があります。"
+                "細胞体の重なりを避けられない場合は数を減らすか範囲を広げてください。"
+            )
         
+        for _ in range(num_cells):
+            for attempt in range(max_attempts_per_cell):
+                x = random.uniform(x_min, x_max)
+                y = random.uniform(y_min, y_max)
+                z = random.uniform(z_min, z_max)
+                overlap = False
+                for i in range(len(xs)):
+                    d = ((x - xs[i]) ** 2 + (y - ys[i]) ** 2 + (z - zs[i]) ** 2) ** 0.5
+                    if d < min_distance:
+                        overlap = True
+                        break
+                if not overlap:
+                    xs.append(x)
+                    ys.append(y)
+                    zs.append(z)
+                    break
+            else:
+                # この細胞の配置に失敗（試行回数超過）
+                QMessageBox.warning(
+                    self, "警告",
+                    f"細胞 {len(xs)+1} 個目で配置に失敗しました。範囲を広げるか細胞数を減らしてください。"
+                )
+                break
+        
+        if not xs:
+            return
+        ids = list(range(1, len(xs) + 1))
         data = {"id": ids, "x": xs, "y": ys, "z": zs}
         self.load_data(data)
     
@@ -234,8 +260,13 @@ class CellsWidget(QWidget):
                 self.generate_grid(**params)
 
 
+def _cells_settings() -> "QSettings":
+    """Return QSettings for cells/probe generation params persistence."""
+    return QSettings("CellActivityRecordingSimulator", "CARS")
+
+
 class RandomCellsDialog(QDialog):
-    """Dialog for random cell generation parameters."""
+    """Dialog for random cell generation parameters (params persisted via QSettings)."""
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -287,12 +318,56 @@ class RandomCellsDialog(QDialog):
         self.z_max.setValue(500)
         form.addRow("Z最大値 (μm):", self.z_max)
         
+        self.cell_body_radius_um = QDoubleSpinBox()
+        self.cell_body_radius_um.setMinimum(0.1)
+        self.cell_body_radius_um.setMaximum(200)
+        self.cell_body_radius_um.setSingleStep(0.5)
+        self.cell_body_radius_um.setValue(7.5)
+        form.addRow("細胞体の半径 (μm):", self.cell_body_radius_um)
+        form.addRow("", QLabel("細胞体の重なりを避け、中心間距離 ≥ 2×半径 で配置します。"))
+        
         layout.addLayout(form)
         
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        
+        self._restore_params()
+    
+    def _restore_params(self):
+        """Restore params from QSettings."""
+        s = _cells_settings()
+        g = "cells/random_params"
+        if s.contains(f"{g}/num_cells"):
+            self.num_cells.setValue(int(s.value(f"{g}/num_cells", 100)))
+        if s.contains(f"{g}/x_min"):
+            self.x_min.setValue(float(s.value(f"{g}/x_min", -500)))
+        if s.contains(f"{g}/x_max"):
+            self.x_max.setValue(float(s.value(f"{g}/x_max", 500)))
+        if s.contains(f"{g}/y_min"):
+            self.y_min.setValue(float(s.value(f"{g}/y_min", -500)))
+        if s.contains(f"{g}/y_max"):
+            self.y_max.setValue(float(s.value(f"{g}/y_max", 500)))
+        if s.contains(f"{g}/z_min"):
+            self.z_min.setValue(float(s.value(f"{g}/z_min", -500)))
+        if s.contains(f"{g}/z_max"):
+            self.z_max.setValue(float(s.value(f"{g}/z_max", 500)))
+        if s.contains(f"{g}/cell_body_radius_um"):
+            self.cell_body_radius_um.setValue(float(s.value(f"{g}/cell_body_radius_um", 7.5)))
+    
+    def _save_params(self):
+        """Save params to QSettings."""
+        s = _cells_settings()
+        g = "cells/random_params"
+        p = self.get_params()
+        for k, v in p.items():
+            s.setValue(f"{g}/{k}", v)
+        s.sync()
+    
+    def accept(self):
+        self._save_params()
+        super().accept()
     
     def get_params(self):
         """Get generation parameters."""
@@ -304,11 +379,12 @@ class RandomCellsDialog(QDialog):
             "y_max": self.y_max.value(),
             "z_min": self.z_min.value(),
             "z_max": self.z_max.value(),
+            "cell_body_radius_um": self.cell_body_radius_um.value(),
         }
 
 
 class GridCellsDialog(QDialog):
-    """Dialog for grid cell generation parameters."""
+    """Dialog for grid cell generation parameters (params persisted via QSettings)."""
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -378,6 +454,38 @@ class GridCellsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        
+        self._restore_params()
+    
+    def _restore_params(self):
+        """Restore params from QSettings."""
+        s = _cells_settings()
+        g = "cells/grid_params"
+        for key, widget, default in [
+            ("nx", self.nx, 10), ("ny", self.ny, 10), ("nz", self.nz, 1),
+            ("x_start", self.x_start, -450), ("x_spacing", self.x_spacing, 100),
+            ("y_start", self.y_start, -450), ("y_spacing", self.y_spacing, 100),
+            ("z_start", self.z_start, 0), ("z_spacing", self.z_spacing, 100),
+        ]:
+            if s.contains(f"{g}/{key}"):
+                val = s.value(f"{g}/{key}", default)
+                if isinstance(widget, QSpinBox):
+                    widget.setValue(int(val))
+                else:
+                    widget.setValue(float(val))
+    
+    def _save_params(self):
+        """Save params to QSettings."""
+        s = _cells_settings()
+        g = "cells/grid_params"
+        p = self.get_params()
+        for k, v in p.items():
+            s.setValue(f"{g}/{k}", v)
+        s.sync()
+    
+    def accept(self):
+        self._save_params()
+        super().accept()
     
     def get_params(self):
         """Get generation parameters."""

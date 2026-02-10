@@ -9,22 +9,17 @@ try:
         QWidget, QVBoxLayout, QHBoxLayout, QLabel,
         QPushButton, QTableWidget, QTableWidgetItem,
         QHeaderView, QMessageBox, QDialog, QFormLayout, QDialogButtonBox,
-        QSpinBox, QDoubleSpinBox
+        QSpinBox, QDoubleSpinBox, QComboBox, QGroupBox
     )
-    from PyQt5.QtCore import Qt
+    from PyQt5.QtCore import Qt, QSettings
     PYQT_AVAILABLE = True
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-            QPushButton, QTableWidget, QTableWidgetItem,
-            QHeaderView, QMessageBox, QDialog, QFormLayout, QDialogButtonBox,
-            QSpinBox, QDoubleSpinBox
-        )
-        from PyQt6.QtCore import Qt
-        PYQT_AVAILABLE = True
-    except ImportError:
-        PYQT_AVAILABLE = False
+    PYQT_AVAILABLE = False
+
+
+def _probe_settings() -> "QSettings":
+    """Return QSettings for probe generation params persistence."""
+    return QSettings("CellActivityRecordingSimulator", "CARS")
 
 
 class ProbeWidget(QWidget):
@@ -49,6 +44,29 @@ class ProbeWidget(QWidget):
         title = QLabel("電極配置設定")
         title.setStyleSheet("font-size: 16px; font-weight: bold;")
         main_layout.addWidget(title)
+        
+        # Electrode shape/size group
+        electrode_group = QGroupBox("電極の表示")
+        electrode_layout = QFormLayout(electrode_group)
+        self.electrode_shape = QComboBox()
+        self.electrode_shape.addItems(["矩形", "円"])
+        electrode_layout.addRow("形:", self.electrode_shape)
+        self.electrode_width_um = QDoubleSpinBox()
+        self.electrode_width_um.setMinimum(0.1)
+        self.electrode_width_um.setMaximum(1000)
+        self.electrode_width_um.setSingleStep(1)
+        self.electrode_width_um.setSuffix(" μm")
+        self.electrode_width_um.setValue(10)
+        electrode_layout.addRow("横の長さ:", self.electrode_width_um)
+        self.electrode_height_um = QDoubleSpinBox()
+        self.electrode_height_um.setMinimum(0.1)
+        self.electrode_height_um.setMaximum(1000)
+        self.electrode_height_um.setSingleStep(1)
+        self.electrode_height_um.setSuffix(" μm")
+        self.electrode_height_um.setValue(10)
+        electrode_layout.addRow("縦の長さ:", self.electrode_height_um)
+        main_layout.addWidget(electrode_group)
+        self._restore_electrode_settings()
         
         # Buttons layout
         button_layout = QHBoxLayout()
@@ -82,6 +100,27 @@ class ProbeWidget(QWidget):
         if probe_data:
             self.load_data(probe_data)
     
+    def _restore_electrode_settings(self):
+        """Restore electrode shape/size from QSettings (when probe_data lacks them)."""
+        s = _probe_settings()
+        g = "probe/electrode"
+        if s.contains(f"{g}/shape"):
+            idx = 1 if s.value(f"{g}/shape", "rectangle") == "circle" else 0
+            self.electrode_shape.setCurrentIndex(idx)
+        if s.contains(f"{g}/width_um"):
+            self.electrode_width_um.setValue(float(s.value(f"{g}/width_um", 10)))
+        if s.contains(f"{g}/height_um"):
+            self.electrode_height_um.setValue(float(s.value(f"{g}/height_um", 10)))
+    
+    def _save_electrode_settings(self):
+        """Save electrode shape/size to QSettings."""
+        s = _probe_settings()
+        g = "probe/electrode"
+        s.setValue(f"{g}/shape", "circle" if self.electrode_shape.currentIndex() == 1 else "rectangle")
+        s.setValue(f"{g}/width_um", self.electrode_width_um.value())
+        s.setValue(f"{g}/height_um", self.electrode_height_um.value())
+        s.sync()
+    
     def _add_row(self):
         """Add a new row to the table."""
         row = self.table.rowCount()
@@ -108,10 +147,10 @@ class ProbeWidget(QWidget):
             self.table.removeRow(row)
     
     def load_data(self, data: Dict[str, Any]):
-        """Load probe data into the table.
+        """Load probe data into the table and electrode display settings.
         
         Args:
-            data: Probe data dictionary with 'id', 'x', 'y', 'z' lists
+            data: Probe data dictionary with 'id', 'x', 'y', 'z' and optional electrode_shape, electrode_width_um, electrode_height_um
         """
         ids = data.get("id", [])
         xs = data.get("x", [])
@@ -128,13 +167,24 @@ class ProbeWidget(QWidget):
             self.table.setItem(i, 2, QTableWidgetItem(str(ys[i] if i < len(ys) else 0)))
             self.table.setItem(i, 3, QTableWidgetItem(str(zs[i] if i < len(zs) else 0)))
         
+        if "electrode_shape" in data or "electrode_width_um" in data:
+            shape = data.get("electrode_shape", "rectangle")
+            if shape == "circle":
+                self.electrode_shape.setCurrentIndex(1)
+            else:
+                self.electrode_shape.setCurrentIndex(0)
+            self.electrode_width_um.setValue(float(data.get("electrode_width_um", 10)))
+            self.electrode_height_um.setValue(float(data.get("electrode_height_um", 10)))
+        else:
+            self._restore_electrode_settings()
+        
         self.probe_data = data
     
     def get_data(self) -> Dict[str, Any]:
-        """Get probe data from the table.
+        """Get probe data from the table and electrode display settings.
         
         Returns:
-            Probe data dictionary with 'id', 'x', 'y', 'z' lists
+            Probe data dictionary with 'id', 'x', 'y', 'z' and electrode_shape, electrode_width_um, electrode_height_um
         """
         ids = []
         xs = []
@@ -156,11 +206,16 @@ class ProbeWidget(QWidget):
                 except ValueError:
                     continue
         
+        self._save_electrode_settings()
+        shape = "circle" if self.electrode_shape.currentIndex() == 1 else "rectangle"
         return {
             "id": ids,
             "x": xs,
             "y": ys,
-            "z": zs
+            "z": zs,
+            "electrode_shape": shape,
+            "electrode_width_um": self.electrode_width_um.value(),
+            "electrode_height_um": self.electrode_height_um.value(),
         }
     
     def generate_grid(self, nx: int, ny: int, nz: int,
@@ -203,7 +258,7 @@ class ProbeWidget(QWidget):
 
 
 class GridProbeDialog(QDialog):
-    """Dialog for grid probe generation parameters."""
+    """Dialog for grid probe generation parameters (params persisted via QSettings)."""
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -273,6 +328,38 @@ class GridProbeDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        
+        self._restore_params()
+    
+    def _restore_params(self):
+        """Restore params from QSettings."""
+        s = _probe_settings()
+        g = "probe/grid_params"
+        for key, widget, default in [
+            ("nx", self.nx, 10), ("ny", self.ny, 10), ("nz", self.nz, 1),
+            ("x_start", self.x_start, -450), ("x_spacing", self.x_spacing, 100),
+            ("y_start", self.y_start, -450), ("y_spacing", self.y_spacing, 100),
+            ("z_start", self.z_start, 0), ("z_spacing", self.z_spacing, 100),
+        ]:
+            if s.contains(f"{g}/{key}"):
+                val = s.value(f"{g}/{key}", default)
+                if isinstance(widget, QSpinBox):
+                    widget.setValue(int(val))
+                else:
+                    widget.setValue(float(val))
+    
+    def _save_params(self):
+        """Save params to QSettings."""
+        s = _probe_settings()
+        g = "probe/grid_params"
+        p = self.get_params()
+        for k, v in p.items():
+            s.setValue(f"{g}/{k}", v)
+        s.sync()
+    
+    def accept(self):
+        self._save_params()
+        super().accept()
     
     def get_params(self):
         """Get generation parameters."""

@@ -12,19 +12,8 @@ try:
     )
     from PyQt5.QtCore import Qt
     PYQT_AVAILABLE = True
-    PYQT_VERSION = 5
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QPushButton, QFileDialog, QMessageBox, QStatusBar, QMenuBar, QMenu
-        )
-        from PyQt6.QtCore import Qt
-        PYQT_AVAILABLE = True
-        PYQT_VERSION = 6
-    except ImportError:
-        PYQT_AVAILABLE = False
-        PYQT_VERSION = None
+    PYQT_AVAILABLE = False
 
 if PYQT_AVAILABLE:
     try:
@@ -83,16 +72,19 @@ class SettingsApp(QMainWindow):
         # Button layout
         button_layout = QHBoxLayout()
         
+        load_file_btn = QPushButton("ファイルから読み込み")
+        load_file_btn.clicked.connect(self._load_from_file)
+        button_layout.addWidget(load_file_btn)
         default_btn = QPushButton("デフォルト設定")
         default_btn.clicked.connect(self._load_default)
         button_layout.addWidget(default_btn)
-        
         button_layout.addStretch()
-        
         save_btn = QPushButton("条件ディレクトリに保存")
         save_btn.clicked.connect(self._save_to_condition_dir)
         button_layout.addWidget(save_btn)
-        
+        save_as_btn = QPushButton("名前を付けて保存")
+        save_as_btn.clicked.connect(self._save_as)
+        button_layout.addWidget(save_as_btn)
         main_layout.addLayout(button_layout)
         
         # Status bar
@@ -106,13 +98,60 @@ class SettingsApp(QMainWindow):
         menubar = self.menuBar()
         
         file_menu = menubar.addMenu("ファイル")
+        file_menu.addAction("ファイルから読み込み...", self._load_from_file)
+        file_menu.addAction("名前を付けて保存...", self._save_as)
+        file_menu.addSeparator()
         file_menu.addAction("条件ディレクトリに保存", self._save_to_condition_dir)
         file_menu.addSeparator()
         file_menu.addAction("終了", self.close)
-        
         edit_menu = menubar.addMenu("編集")
         edit_menu.addAction("デフォルト設定を読み込む", self._load_default)
     
+    def _load_from_file(self):
+        """Load settings from a JSON file (any path)."""
+        if self.settings_widget is None:
+            QMessageBox.warning(self, "エラー", "設定ウィジェットが初期化されていません")
+            return
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "設定ファイルを開く", "", "JSON (*.json);;All Files (*)"
+        )
+        if not file_path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+            self.settings_widget.load_settings(settings)
+            self.statusBar().showMessage(f"読み込みました: {Path(file_path).name}")
+            QMessageBox.information(self, "成功", f"設定を読み込みました:\n{file_path}")
+        except Exception as e:
+            self.statusBar().showMessage(f"エラー: {str(e)}")
+            QMessageBox.critical(self, "エラー", f"読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _save_as(self):
+        """Save settings to a user-chosen path."""
+        if self.settings_widget is None:
+            QMessageBox.warning(self, "エラー", "設定ウィジェットが初期化されていません")
+            return
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "名前を付けて保存", "", "JSON (*.json);;All Files (*)"
+        )
+        if not file_path:
+            return
+        if not file_path.endswith(".json"):
+            file_path = file_path + ".json"
+        try:
+            settings = self.settings_widget.get_settings()
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(settings, f, indent=2, ensure_ascii=False)
+            self.statusBar().showMessage(f"保存しました: {Path(file_path).name}")
+            QMessageBox.information(self, "成功", f"設定を保存しました:\n{file_path}")
+        except Exception as e:
+            self.statusBar().showMessage(f"エラー: {str(e)}")
+            QMessageBox.critical(self, "エラー", f"保存に失敗しました:\n{str(e)}")
+
     def _save_to_condition_dir(self):
         """Save settings to condition directory."""
         if self.settings_widget is None:
@@ -165,6 +204,7 @@ class SettingsApp(QMainWindow):
             QMessageBox.warning(self, "エラー", "設定ウィジェットが初期化されていません")
             return
         
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             # Try to import default_settings
             try:
@@ -183,16 +223,15 @@ class SettingsApp(QMainWindow):
         except Exception as e:
             self.statusBar().showMessage(f"エラー: {str(e)}")
             QMessageBox.critical(self, "エラー", f"デフォルト設定の読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
 
 
 def main():
     """Entry point for settings app."""
     if not PYQT_AVAILABLE:
-        print("エラー: PyQt5またはPyQt6がインストールされていません")
-        print("インストール方法:")
-        print("  pip install PyQt5")
-        print("  または")
-        print("  pip install PyQt6")
+        print("エラー: PyQt5がインストールされていません")
+        print("インストール方法: pip install PyQt5")
         sys.exit(1)
     
     try:

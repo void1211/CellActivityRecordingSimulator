@@ -135,6 +135,9 @@ def save_recording_data(
     # Save probe data
     save_probe_data(path, contacts)
 
+    # Save condition cells as SpikeInterface Sorting (ground truth)
+    save_ground_truth_sorting(path, units, fs)
+
     # Save noise units if available
     if noise_units is not None:
         noise_unit_ids = []
@@ -160,6 +163,36 @@ def save_recording_data(
         np.save(path / "noise_unit_spike_times.npy", noise_spike_times)
         np.save(path / "noise_unit_spike_amplitudes.npy", noise_spike_amps)
         np.save(path / "noise_unit_spike_templates.npy", noise_spike_temps)
+
+
+def save_ground_truth_sorting(
+    path: Path,
+    units: "List[Unit]",
+    fs: float,
+    folder_name: str = "ground_truth_sorting",
+) -> None:
+    """Save condition cells as SpikeInterface Sorting object (ground truth).
+    
+    Args:
+        path: Directory path (e.g. cars/) where the .npz file will be written
+        units: List of ground truth (condition) units
+        fs: Sampling frequency in Hz
+        folder_name: Base name for the file (default: ground_truth_sorting.npz)
+    """
+    try:
+        import spikeinterface.extractors as se
+        from ..models.ground_truth import GroundTruthUnits
+    except ImportError as e:
+        logging.warning(f"SpikeInterface が利用できません。ground truth Sorting は保存しません: {e}")
+        return
+    if not units:
+        logging.info("条件細胞が 0 のため ground truth Sorting は保存しません")
+        return
+    gt = GroundTruthUnits(units)
+    sorting = gt.to_sorting(sampling_frequency=fs)
+    save_path = path / f"{folder_name}.npz"
+    se.NpzSortingExtractor.write_sorting(sorting, str(save_path))
+    logging.info(f"Ground truth Sorting を保存しました: {save_path}")
 
 
 def convert_contacts_for_kilosort(contacts: "List[Contact]") -> dict:
@@ -206,7 +239,7 @@ def save_probe_data(path: Path, contacts: "List[Contact]") -> None:
     probe = convert_contacts_for_kilosort(contacts)
     
     try:
-        with open(str(path / "KS_probe.json"), "w") as f:
+        with open(str(path / "KS_probe.json"), "w", encoding="utf-8") as f:
             json.dump(probe, f, indent=2)
     except PermissionError as e:
         logging.error(f"KS_probe.jsonファイルが他のプログラムで開かれています: {e}")

@@ -1,4 +1,5 @@
 import numpy as np
+import random
 from spikeinterface.core.generate import generate_single_fake_waveform
 import logging
 from typing import Dict, Type
@@ -45,7 +46,7 @@ class BaseTemplate:
         elif settings["randType"] == "range":
             return np.random.uniform(settings[parameter_name][0], settings[parameter_name][1])
         else:
-            raise ValueError(f"Invalid randType")
+            raise ValueError(f"Invalid randType: {settings.get('randType')}")
 
     @classmethod
     def generate(cls, settings) -> "GaborTemplate" or "ExponentialTemplate":
@@ -110,7 +111,7 @@ class BaseTemplate:
     @classmethod
     def load_spike_templates(cls, path: Path) -> list['BaseTemplate']:
         """ファイルからスパイクテンプレートを読み込む"""
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         
         return [
@@ -142,6 +143,29 @@ class GaborTemplate(BaseTemplate):
         gaborTemplate.set_template(template)
         return gaborTemplate
 
+def _physiological_exponential_params() -> Dict[str, float]:
+    """条件細胞・ノイズ細胞ともに生理学的に妥当な指数スパイク用パラメータを1セットランダムに返す。"""
+    depolarization_ms = round(random.uniform(0.05, 0.22), 3)
+    repolarization_ms = round(random.uniform(max(0.25, depolarization_ms + 0.05), 0.9), 3)
+    recovery_ms = round(random.uniform(0.6, 2.2), 3)
+    smooth_ms = round(random.uniform(0.02, 0.07), 3)
+    ms_before = round(random.uniform(1.5, 4.0), 2)
+    ms_after = round(random.uniform(max(2.5, repolarization_ms + recovery_ms + 0.3), 6.0), 2)
+    negative_amplitude = round(random.uniform(-1.0, -0.5), 3)
+    pos_max = min(0.35, abs(negative_amplitude) * 0.45)
+    positive_amplitude = round(random.uniform(0.05, pos_max), 3)
+    return {
+        "ms_before": ms_before,
+        "ms_after": ms_after,
+        "negative_amplitude": negative_amplitude,
+        "positive_amplitude": positive_amplitude,
+        "depolarization_ms": depolarization_ms,
+        "repolarization_ms": repolarization_ms,
+        "recovery_ms": recovery_ms,
+        "smooth_ms": smooth_ms,
+    }
+
+
 class ExponentialTemplate(BaseTemplate):
     def __init__(self):
         super().__init__()
@@ -151,14 +175,26 @@ class ExponentialTemplate(BaseTemplate):
     def generate(cls, settings: dict) -> "ExponentialTemplate":
         exponentialSettings = settings["spikeSettings"]["exponential"]
         fs = settings["baseSettings"]["fs"]
-        ms_before = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="ms_before")
-        ms_after = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="ms_after")
-        negative_amplitude = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="negative_amplitude")
-        positive_amplitude = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="positive_amplitude")
-        depolarization_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="depolarization_ms")
-        repolarization_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="repolarization_ms")
-        recovery_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="recovery_ms")
-        smooth_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="smooth_ms")
+        rand_type = exponentialSettings.get("randType", "list")
+        if rand_type == "random":
+            params = _physiological_exponential_params()
+            ms_before = params["ms_before"]
+            ms_after = params["ms_after"]
+            negative_amplitude = params["negative_amplitude"]
+            positive_amplitude = params["positive_amplitude"]
+            depolarization_ms = params["depolarization_ms"]
+            repolarization_ms = params["repolarization_ms"]
+            recovery_ms = params["recovery_ms"]
+            smooth_ms = params["smooth_ms"]
+        else:
+            ms_before = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="ms_before")
+            ms_after = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="ms_after")
+            negative_amplitude = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="negative_amplitude")
+            positive_amplitude = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="positive_amplitude")
+            depolarization_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="depolarization_ms")
+            repolarization_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="repolarization_ms")
+            recovery_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="recovery_ms")
+            smooth_ms = BaseTemplate._choose_value(settings=exponentialSettings, parameter_name="smooth_ms")
         
         template = generate_single_fake_waveform(
         sampling_frequency=fs,

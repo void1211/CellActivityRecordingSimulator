@@ -1,12 +1,15 @@
 """Ground truth units collection."""
 
-from typing import List, Optional, Union
+from typing import List, Optional, Union, TYPE_CHECKING
 from pathlib import Path
 import json
 import numpy as np
 
 from .unit import Unit
 from ..settings.config import Settings
+
+if TYPE_CHECKING:
+    from spikeinterface.core import BaseSorting
 
 
 class GroundTruthUnits:
@@ -97,7 +100,7 @@ class GroundTruthUnits:
         if path.stat().st_size == 0:
             raise ValueError(f"Units file is empty: {path}")
         
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         
         units = []
@@ -157,6 +160,29 @@ class GroundTruthUnits:
         return {
             "units": [unit.to_dict() for unit in self.units]
         }
+
+    def to_sorting(self, sampling_frequency: float) -> "BaseSorting":
+        """Convert to SpikeInterface Sorting object (ground truth).
+        
+        Unit IDs and spike times (in samples) are exported for use with
+        SpikeInterface (e.g. compare_sorter_to_ground_truth).
+        
+        Args:
+            sampling_frequency: Sampling frequency in Hz (e.g. baseSettings.fs).
+            
+        Returns:
+            SpikeInterface BaseSorting (NumpySorting) with one segment.
+        """
+        from spikeinterface.core import NumpySorting
+        # Single segment: unit_id -> spike times in samples
+        units_dict = {
+            str(unit.id): np.array(unit.spike_time_list, dtype=np.int64)
+            for unit in self.units
+        }
+        return NumpySorting.from_unit_dict(
+            units_dict_list=units_dict,
+            sampling_frequency=float(sampling_frequency),
+        )
 
     @classmethod
     def create_default(

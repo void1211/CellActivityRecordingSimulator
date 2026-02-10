@@ -8,23 +8,13 @@ import json
 try:
     from PyQt5.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-        QPushButton, QFileDialog, QMessageBox, QStatusBar, QMenuBar, QMenu
+        QPushButton, QFileDialog, QMessageBox, QStatusBar, QMenuBar, QMenu,
+        QDialog, QTextEdit, QDialogButtonBox
     )
     from PyQt5.QtCore import Qt
     PYQT_AVAILABLE = True
-    PYQT_VERSION = 5
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QPushButton, QFileDialog, QMessageBox, QStatusBar, QMenuBar, QMenu
-        )
-        from PyQt6.QtCore import Qt
-        PYQT_AVAILABLE = True
-        PYQT_VERSION = 6
-    except ImportError:
-        PYQT_AVAILABLE = False
-        PYQT_VERSION = None
+    PYQT_AVAILABLE = False
 
 if PYQT_AVAILABLE:
     try:
@@ -58,6 +48,8 @@ class ProbeApp(QMainWindow):
         
         self.save_path = save_path
         self.on_save_callback = on_save_callback
+        # 1ファイル1コメント（probe.json 内の "_comment" に保存）
+        self._comment = (initial_data.get("_comment", "") or "") if initial_data else ""
         
         # Central widget
         central_widget = QWidget()
@@ -81,6 +73,11 @@ class ProbeApp(QMainWindow):
         # Button layout
         button_layout = QHBoxLayout()
         
+        comment_btn = QPushButton("コメント")
+        comment_btn.setToolTip("コメントを編集（「条件ディレクトリに保存」で probe.json 内に書き込み）")
+        comment_btn.clicked.connect(self._open_comment_popup)
+        button_layout.addWidget(comment_btn)
+        
         save_btn = QPushButton("条件ディレクトリに保存")
         save_btn.clicked.connect(self._save_to_condition_dir)
         button_layout.addWidget(save_btn)
@@ -100,6 +97,7 @@ class ProbeApp(QMainWindow):
         menubar = self.menuBar()
         
         file_menu = menubar.addMenu("ファイル")
+        file_menu.addAction("コメント...", self._open_comment_popup)
         file_menu.addAction("条件ディレクトリに保存", self._save_to_condition_dir)
         file_menu.addSeparator()
         file_menu.addAction("終了", self.close)
@@ -137,6 +135,7 @@ class ProbeApp(QMainWindow):
             save_path.parent.mkdir(parents=True, exist_ok=True)
             
             data = self.probe_widget.get_data()
+            data["_comment"] = self._comment
             with open(save_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             
@@ -152,6 +151,24 @@ class ProbeApp(QMainWindow):
         except Exception as e:
             self.statusBar().showMessage(f"エラー: {str(e)}")
             QMessageBox.critical(self, "エラー", f"保存に失敗しました:\n{str(e)}")
+    
+    def _open_comment_popup(self):
+        """コメント編集ポップアップ。保存は「条件ディレクトリに保存」で probe.json 内の _comment に書き込まれる。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("電極配置コメント")
+        layout = QVBoxLayout(dlg)
+        te = QTextEdit()
+        te.setPlainText(self._comment)
+        te.setPlaceholderText("この電極配置用のコメントを入力…（「条件ディレクトリに保存」で probe.json に書き込み）")
+        te.setMinimumSize(450, 160)
+        layout.addWidget(te)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        layout.addWidget(bb)
+        if dlg.exec_() == QDialog.Accepted:
+            self._comment = te.toPlainText().strip()
+            self.statusBar().showMessage("コメントを更新しました。保存するには「条件ディレクトリに保存」を実行してください。")
     
     def _generate_grid(self):
         """Generate grid probe positions."""
@@ -170,7 +187,7 @@ class ProbeApp(QMainWindow):
 def main():
     """Entry point for probe app."""
     if not PYQT_AVAILABLE:
-        print("PyQt5 or PyQt6 is required to run this application.")
+        print("PyQt5 is required to run this application.")
         sys.exit(1)
     
     app = QApplication(sys.argv)

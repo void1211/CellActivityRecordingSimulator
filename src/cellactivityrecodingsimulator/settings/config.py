@@ -46,6 +46,7 @@ class Settings(BaseSettings):
         from . import sections
         
         self.root_settings = sections.RootSettings(safe_get(data, "baseSettings"))
+        self.cell_settings = sections.CellSettings(safe_get(data, "cellSettings"))
         self.spike_settings = sections.SpikeSettings(safe_get(data, "spikeSettings"))
         self.noise_settings = sections.NoiseSettings(safe_get(data, "noiseSettings"))
         self.drift_settings = sections.DriftSettings(safe_get(data, "driftSettings"))
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
         """
         errors = []
         errors.extend(self.root_settings.validate())
+        errors.extend(self.cell_settings.validate())
         errors.extend(self.spike_settings.validate())
         errors.extend(self.noise_settings.validate())
         errors.extend(self.drift_settings.validate())
@@ -125,7 +127,7 @@ class Settings(BaseSettings):
         Returns:
             Settings instance
         """
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         
         if "baseSettings" not in data:
@@ -187,6 +189,7 @@ class Settings(BaseSettings):
         """
         return {
             "baseSettings": self.root_settings.to_dict(),
+            "cellSettings": self.cell_settings.to_dict(),
             "spikeSettings": self.spike_settings.to_dict(),
             "noiseSettings": self.noise_settings.to_dict(),
             "driftSettings": self.drift_settings.to_dict(),
@@ -220,6 +223,10 @@ def default_settings() -> dict:
             "fs": 30000,
             "duration": 10,
             "random_seed": 0,
+            "noise_compute_device": "auto",
+        },
+        "cellSettings": {
+            "cell_body_radius_um": 7.5,
         },
         "spikeSettings": {
             "rate": 10,
@@ -261,6 +268,13 @@ def default_settings() -> dict:
                 "density": 30000,
                 "margin": 200,
                 "inviolableArea": 0,
+                "use_manual_range": False,
+                "range_x_min": None,
+                "range_x_max": None,
+                "range_y_min": None,
+                "range_y_max": None,
+                "range_z_min": None,
+                "range_z_max": None,
             },
             "normal": {
                 "amplitude": 10,
@@ -325,6 +339,10 @@ def convert_legacy_settings(legacy_settings: dict) -> dict:
             "fs": safe_get(legacy_settings, "fs"),
             "duration": safe_get(legacy_settings, "duration"),
             "random_seed": safe_get(legacy_settings, "random_seed"),
+            "noise_compute_device": safe_get(legacy_settings, "noise_compute_device", "auto"),
+        },
+        "cellSettings": {
+            "cell_body_radius_um": safe_get(legacy_settings, "cell_body_radius_um", 7.5),
         },
         "spikeSettings": {
             "rate": safe_get(legacy_settings, "avgSpikeRate"),
@@ -366,6 +384,13 @@ def convert_legacy_settings(legacy_settings: dict) -> dict:
                 "density": safe_get(legacy_settings, "density"),
                 "margin": safe_get(legacy_settings, "margin"),
                 "inviolableArea": safe_get(legacy_settings, "inviolableArea"),
+                "use_manual_range": safe_get(legacy_settings, "use_manual_range", False),
+                "range_x_min": safe_get(legacy_settings, "range_x_min"),
+                "range_x_max": safe_get(legacy_settings, "range_x_max"),
+                "range_y_min": safe_get(legacy_settings, "range_y_min"),
+                "range_y_max": safe_get(legacy_settings, "range_y_max"),
+                "range_z_min": safe_get(legacy_settings, "range_z_min"),
+                "range_z_max": safe_get(legacy_settings, "range_z_max"),
             },
             "normal": {
                 "amplitude": safe_get(legacy_settings, "amplitude"),

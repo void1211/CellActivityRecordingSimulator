@@ -2,29 +2,21 @@
 
 from typing import Optional, Dict, Any
 import json
+import random
 import sys
 
 try:
     from PyQt5.QtWidgets import (
         QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel, QLineEdit,
         QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton, QComboBox,
-        QFileDialog, QGroupBox, QFormLayout, QScrollArea
+        QFileDialog, QGroupBox, QFormLayout, QScrollArea,
+        QDialog, QTextEdit, QDialogButtonBox
     )
     from PyQt5.QtCore import Qt, pyqtSignal
     from PyQt5.QtGui import QFont
     PYQT_AVAILABLE = True
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel, QLineEdit,
-            QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton, QComboBox,
-            QFileDialog, QGroupBox, QFormLayout, QScrollArea
-        )
-        from PyQt6.QtCore import Qt, pyqtSignal
-        from PyQt6.QtGui import QFont
-        PYQT_AVAILABLE = True
-    except ImportError:
-        PYQT_AVAILABLE = False
+    PYQT_AVAILABLE = False
 
 
 class SettingsWidget(QWidget):
@@ -43,6 +35,8 @@ class SettingsWidget(QWidget):
         if settings is None:
             settings = self._get_default_settings()
         self.settings = settings
+        # パラメータごとのコメント（key 例: "baseSettings.fs"）
+        self._param_comments: Dict[str, str] = {}
         
         # Create main layout
         main_layout = QVBoxLayout(self)
@@ -54,6 +48,7 @@ class SettingsWidget(QWidget):
         
         # Create tabs
         self._create_base_settings_tab()
+        self._create_cell_settings_tab()
         self._create_spike_settings_tab()
         self._create_noise_settings_tab()
         self._create_drift_settings_tab()
@@ -88,6 +83,7 @@ class SettingsWidget(QWidget):
                     "fs": 30000,
                     "duration": 10,
                     "random_seed": 0,
+                    "noise_compute_device": "auto",
                 },
                 "spikeSettings": {
                     "rate": 10,
@@ -131,6 +127,9 @@ class SettingsWidget(QWidget):
                     "frequency": 50.0,
                     "amplitude": 20.0,
                 },
+                "cellSettings": {
+                    "cell_body_radius_um": 7.5,
+                },
                 "templateSimilarityControlSettings": {
                     "enable": False,
                     "min_cosine_similarity": 0.7,
@@ -157,40 +156,77 @@ class SettingsWidget(QWidget):
         # Name
         self.base_name = QLineEdit()
         self.base_name.setText(self.settings.get("baseSettings", {}).get("name", ""))
-        content_layout.addRow("名前:", self.base_name)
+        content_layout.addRow("名前:", self._make_row_with_comment("baseSettings.name", self.base_name))
         
         # Sampling frequency
         self.base_fs = QDoubleSpinBox()
         self.base_fs.setRange(1000, 100000)
         self.base_fs.setSingleStep(1000)
         self.base_fs.setValue(self.settings.get("baseSettings", {}).get("fs", 30000))
-        content_layout.addRow("サンプリング周波数 (Hz):", self.base_fs)
+        content_layout.addRow("サンプリング周波数 (Hz):", self._make_row_with_comment("baseSettings.fs", self.base_fs))
         
         # Duration
         self.base_duration = QDoubleSpinBox()
         self.base_duration.setRange(0.1, 3600)
         self.base_duration.setSingleStep(0.1)
         self.base_duration.setValue(self.settings.get("baseSettings", {}).get("duration", 10))
-        content_layout.addRow("記録時間 (秒):", self.base_duration)
+        content_layout.addRow("記録時間 (秒):", self._make_row_with_comment("baseSettings.duration", self.base_duration))
         
         # Random seed
         self.base_random_seed = QSpinBox()
         self.base_random_seed.setRange(0, 999999)
         self.base_random_seed.setValue(self.settings.get("baseSettings", {}).get("random_seed", 0))
-        content_layout.addRow("ランダムシード:", self.base_random_seed)
+        content_layout.addRow("ランダムシード:", self._make_row_with_comment("baseSettings.random_seed", self.base_random_seed))
+        
+        # Noise compute device (CPU / GPU)
+        self.base_noise_compute_device = QComboBox()
+        self.base_noise_compute_device.addItems(["自動 (CuPy があれば GPU)", "CPU", "GPU"])
+        device = self.settings.get("baseSettings", {}).get("noise_compute_device", "auto")
+        idx = {"auto": 0, "cpu": 1, "gpu": 2}.get(device, 0)
+        self.base_noise_compute_device.setCurrentIndex(idx)
+        content_layout.addRow("ノイズ計算:", self._make_row_with_comment("baseSettings.noise_compute_device", self.base_noise_compute_device))
         
         # Save directory
-        save_dir_layout = QHBoxLayout()
+        save_dir_row = QWidget()
+        save_dir_layout = QHBoxLayout(save_dir_row)
+        save_dir_layout.setContentsMargins(0, 0, 0, 0)
         self.base_path_save_dir = QLineEdit()
         self.base_path_save_dir.setText(str(self.settings.get("baseSettings", {}).get("pathSaveDir", "") or ""))
         browse_btn = QPushButton("参照")
         browse_btn.clicked.connect(self._browse_save_dir)
         save_dir_layout.addWidget(self.base_path_save_dir)
         save_dir_layout.addWidget(browse_btn)
-        content_layout.addRow("保存ディレクトリ:", save_dir_layout)
+        comment_btn = QPushButton("…")
+        comment_btn.setToolTip("コメントを編集")
+        comment_btn.setFixedWidth(28)
+        comment_btn.clicked.connect(lambda: self._open_comment_popup("baseSettings.pathSaveDir"))
+        save_dir_layout.addWidget(comment_btn)
+        content_layout.addRow("保存ディレクトリ:", save_dir_row)
         
         layout.addWidget(content)
         self.tab_widget.addTab(tab, "基本設定")
+
+    def _create_cell_settings_tab(self):
+        """Create cell settings tab (細胞体の大きさ)."""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(10, 10, 10, 10)
+        content = QWidget()
+        content_layout = QFormLayout(content)
+        content_layout.setSpacing(10)
+        cell_settings = self.settings.get("cellSettings", {})
+        self.cell_body_radius_um = QDoubleSpinBox()
+        self.cell_body_radius_um.setRange(0.1, 500)
+        self.cell_body_radius_um.setSingleStep(0.5)
+        self.cell_body_radius_um.setValue(cell_settings.get("cell_body_radius_um", 7.5))
+        self.cell_body_radius_um.setSuffix(" μm")
+        content_layout.addRow("細胞体の半径:", self._make_row_with_comment("cellSettings.cell_body_radius_um", self.cell_body_radius_um))
+        content_layout.addRow(
+            QLabel(""),
+            QLabel("ランダム配置時、この値の2倍以上の間隔で細胞を配置します。")
+        )
+        layout.addWidget(content)
+        self.tab_widget.addTab(tab, "細胞設定")
     
     def _create_spike_settings_tab(self):
         """Create spike settings tab."""
@@ -213,7 +249,7 @@ class SettingsWidget(QWidget):
         self.spike_rate.setRange(0.1, 1000)
         self.spike_rate.setSingleStep(0.1)
         self.spike_rate.setValue(spike_settings.get("rate", 10))
-        content_layout.addRow("平均スパイクレート (Hz):", self.spike_rate)
+        content_layout.addRow("平均スパイクレート (Hz):", self._make_row_with_comment("spikeSettings.rate", self.spike_rate))
         
         # Is refractory
         self.spike_is_refractory = QCheckBox("不応期を有効にする")
@@ -225,42 +261,42 @@ class SettingsWidget(QWidget):
         self.spike_refractory_period.setRange(0, 100)
         self.spike_refractory_period.setSingleStep(0.1)
         self.spike_refractory_period.setValue(spike_settings.get("refractoryPeriod", 3))
-        content_layout.addRow("不応期 (ms):", self.spike_refractory_period)
+        content_layout.addRow("不応期 (ms):", self._make_row_with_comment("spikeSettings.refractoryPeriod", self.spike_refractory_period))
         
         # Absolute refractory ratio
         self.spike_absolute_refractory_ratio = QDoubleSpinBox()
         self.spike_absolute_refractory_ratio.setRange(0, 1)
         self.spike_absolute_refractory_ratio.setSingleStep(0.1)
         self.spike_absolute_refractory_ratio.setValue(spike_settings.get("absolute_refractory_ratio", 1.0))
-        content_layout.addRow("絶対不応期比率:", self.spike_absolute_refractory_ratio)
+        content_layout.addRow("絶対不応期比率:", self._make_row_with_comment("spikeSettings.absolute_refractory_ratio", self.spike_absolute_refractory_ratio))
         
         # Amplitude max
         self.spike_amplitude_max = QDoubleSpinBox()
         self.spike_amplitude_max.setRange(0, 10000)
         self.spike_amplitude_max.setSingleStep(1)
         self.spike_amplitude_max.setValue(spike_settings.get("amplitudeMax", 100))
-        content_layout.addRow("最大振幅:", self.spike_amplitude_max)
+        content_layout.addRow("最大振幅:", self._make_row_with_comment("spikeSettings.amplitudeMax", self.spike_amplitude_max))
         
         # Amplitude min
         self.spike_amplitude_min = QDoubleSpinBox()
         self.spike_amplitude_min.setRange(0, 10000)
         self.spike_amplitude_min.setSingleStep(1)
         self.spike_amplitude_min.setValue(spike_settings.get("amplitudeMin", 90))
-        content_layout.addRow("最小振幅:", self.spike_amplitude_min)
+        content_layout.addRow("最小振幅:", self._make_row_with_comment("spikeSettings.amplitudeMin", self.spike_amplitude_min))
         
         # Attenuation time
         self.spike_atten_time = QDoubleSpinBox()
         self.spike_atten_time.setRange(0, 1000)
         self.spike_atten_time.setSingleStep(1)
         self.spike_atten_time.setValue(spike_settings.get("attenTime", 25))
-        content_layout.addRow("減衰時間 (μm):", self.spike_atten_time)
+        content_layout.addRow("減衰時間 (μm):", self._make_row_with_comment("spikeSettings.attenTime", self.spike_atten_time))
         
         # Spike type
         self.spike_type = QComboBox()
         self.spike_type.addItems(["gabor", "exponential", "template", "truth"])
         self.spike_type.setCurrentText(spike_settings.get("spikeType", "exponential"))
         self.spike_type.currentTextChanged.connect(self._update_spike_type_settings)
-        content_layout.addRow("スパイクタイプ:", self.spike_type)
+        content_layout.addRow("スパイクタイプ:", self._make_row_with_comment("spikeSettings.spikeType", self.spike_type))
         
         # Spike type specific settings (placeholder for now)
         self.spike_type_widget = QWidget()
@@ -289,7 +325,7 @@ class SettingsWidget(QWidget):
         self.noise_type.addItems(["none", "normal", "gaussian", "model", "truth"])
         self.noise_type.setCurrentText(noise_settings.get("noiseType", "model"))
         self.noise_type.currentTextChanged.connect(self._update_noise_type_settings)
-        content_layout.addRow("ノイズタイプ:", self.noise_type)
+        content_layout.addRow("ノイズタイプ:", self._make_row_with_comment("noiseSettings.noiseType", self.noise_type))
         
         # Noise type specific settings
         self.noise_type_widget = QWidget()
@@ -323,7 +359,7 @@ class SettingsWidget(QWidget):
         self.drift_type.addItems(["random_walk", "step", "oscillatory", "exponential"])
         self.drift_type.setCurrentText(drift_settings.get("driftType", "random_walk"))
         self.drift_type.currentTextChanged.connect(self._update_drift_type_settings)
-        content_layout.addRow("ドリフトタイプ:", self.drift_type)
+        content_layout.addRow("ドリフトタイプ:", self._make_row_with_comment("driftSettings.driftType", self.drift_type))
         
         # Drift type specific settings
         self.drift_type_widget = QWidget()
@@ -357,14 +393,14 @@ class SettingsWidget(QWidget):
         self.power_frequency.setRange(0, 1000)
         self.power_frequency.setSingleStep(0.1)
         self.power_frequency.setValue(power_settings.get("frequency", 50.0))
-        content_layout.addRow("周波数 (Hz):", self.power_frequency)
+        content_layout.addRow("周波数 (Hz):", self._make_row_with_comment("powerNoiseSettings.frequency", self.power_frequency))
         
         # Amplitude
         self.power_amplitude = QDoubleSpinBox()
         self.power_amplitude.setRange(0, 10000)
         self.power_amplitude.setSingleStep(0.1)
         self.power_amplitude.setValue(power_settings.get("amplitude", 20.0))
-        content_layout.addRow("振幅:", self.power_amplitude)
+        content_layout.addRow("振幅:", self._make_row_with_comment("powerNoiseSettings.amplitude", self.power_amplitude))
         
         layout.addWidget(content)
         self.tab_widget.addTab(tab, "電源ノイズ設定")
@@ -391,20 +427,20 @@ class SettingsWidget(QWidget):
         self.sim_min_cosine.setRange(-1, 1)
         self.sim_min_cosine.setSingleStep(0.01)
         self.sim_min_cosine.setValue(sim_settings.get("min_cosine_similarity", 0.7))
-        content_layout.addRow("最小コサイン類似度:", self.sim_min_cosine)
+        content_layout.addRow("最小コサイン類似度:", self._make_row_with_comment("templateSimilarityControlSettings.min_cosine_similarity", self.sim_min_cosine))
         
         # Max cosine similarity
         self.sim_max_cosine = QDoubleSpinBox()
         self.sim_max_cosine.setRange(-1, 1)
         self.sim_max_cosine.setSingleStep(0.01)
         self.sim_max_cosine.setValue(sim_settings.get("max_cosine_similarity", 0.95))
-        content_layout.addRow("最大コサイン類似度:", self.sim_max_cosine)
+        content_layout.addRow("最大コサイン類似度:", self._make_row_with_comment("templateSimilarityControlSettings.max_cosine_similarity", self.sim_max_cosine))
         
         # Attempts
         self.sim_attempts = QSpinBox()
         self.sim_attempts.setRange(1, 10000)
         self.sim_attempts.setValue(sim_settings.get("similarity_control_attempts", 100))
-        content_layout.addRow("試行回数:", self.sim_attempts)
+        content_layout.addRow("試行回数:", self._make_row_with_comment("templateSimilarityControlSettings.similarity_control_attempts", self.sim_attempts))
         
         layout.addWidget(content)
         self.tab_widget.addTab(tab, "テンプレート類似度制御")
@@ -501,7 +537,7 @@ class SettingsWidget(QWidget):
         
         # Rand type
         self.exp_rand_type = QComboBox()
-        self.exp_rand_type.addItems(["list", "range"])
+        self.exp_rand_type.addItems(["list", "range", "random"])
         self.exp_rand_type.setCurrentText(exp_settings.get("randType", "list"))
         layout.addRow("ランダムタイプ:", self.exp_rand_type)
         
@@ -545,8 +581,42 @@ class SettingsWidget(QWidget):
         self.exp_smooth_ms.setText(self._list_to_string(exp_settings.get("smooth_ms", [0.05])))
         layout.addRow("smooth_ms (リスト形式):", self.exp_smooth_ms)
         
+        # 生理学的に妥当な範囲でランダムに決定
+        exp_random_btn = QPushButton("ランダムに決定（生理学的に妥当な範囲）")
+        exp_random_btn.setToolTip(
+            "細胞外スパイク波形として妥当な範囲内で各パラメータを1つランダムに決定します。\n"
+            " depolarization < repolarization、positive < |negative| 等の制約を満たします。"
+        )
+        exp_random_btn.clicked.connect(self._randomize_exponential_physiological)
+        layout.addRow("", exp_random_btn)
+        
         group.setLayout(layout)
         self.spike_type_layout.addWidget(group)
+    
+    def _randomize_exponential_physiological(self):
+        """指数スパイクのパラメータを生理学的に妥当な範囲でランダムに1セット決定する。"""
+        if not hasattr(self, "exp_depolarization_ms"):
+            return
+        # 時間的制約: 脱分極(上昇) < 再分極(下降); 窓が各フェーズを包含
+        depolarization_ms = round(random.uniform(0.05, 0.22), 3)
+        repolarization_ms = round(random.uniform(max(0.25, depolarization_ms + 0.05), 0.9), 3)
+        recovery_ms = round(random.uniform(0.6, 2.2), 3)
+        smooth_ms = round(random.uniform(0.02, 0.07), 3)
+        ms_before = round(random.uniform(1.5, 4.0), 2)
+        ms_after = round(random.uniform(max(2.5, repolarization_ms + recovery_ms + 0.3), 6.0), 2)
+        # 振幅: 主ピーク(negative)が優位、positive は after-hyperpolarization で小さい
+        negative_amplitude = round(random.uniform(-1.0, -0.5), 3)
+        pos_max = min(0.35, abs(negative_amplitude) * 0.45)
+        positive_amplitude = round(random.uniform(0.05, pos_max), 3)
+        
+        self.exp_depolarization_ms.setText(self._list_to_string([depolarization_ms]))
+        self.exp_repolarization_ms.setText(self._list_to_string([repolarization_ms]))
+        self.exp_recovery_ms.setText(self._list_to_string([recovery_ms]))
+        self.exp_smooth_ms.setText(self._list_to_string([smooth_ms]))
+        self.exp_ms_before.setText(self._list_to_string([ms_before]))
+        self.exp_ms_after.setText(self._list_to_string([ms_after]))
+        self.exp_negative_amplitude.setText(self._list_to_string([negative_amplitude]))
+        self.exp_positive_amplitude.setText(self._list_to_string([positive_amplitude]))
     
     def _create_template_settings_widget(self, template_settings: Dict[str, Any]):
         """Create Template settings widgets."""
@@ -635,8 +705,52 @@ class SettingsWidget(QWidget):
         self.model_inviolable_area.setValue(model_settings.get("inviolableArea", 0))
         layout.addRow("禁止エリア (μm):", self.model_inviolable_area)
         
+        self.model_use_manual_range = QCheckBox("生成範囲を手動で指定 (X/Y/Z)")
+        self.model_use_manual_range.setChecked(model_settings.get("use_manual_range", False))
+        layout.addRow("", self.model_use_manual_range)
+        
+        def _v(key: str, default: float) -> float:
+            v = model_settings.get(key)
+            return float(v) if v is not None else default
+        self.model_range_x_min = QDoubleSpinBox()
+        self.model_range_x_min.setRange(-100000, 100000)
+        self.model_range_x_min.setValue(_v("range_x_min", -500))
+        layout.addRow("X 最小 (μm):", self.model_range_x_min)
+        self.model_range_x_max = QDoubleSpinBox()
+        self.model_range_x_max.setRange(-100000, 100000)
+        self.model_range_x_max.setValue(_v("range_x_max", 500))
+        layout.addRow("X 最大 (μm):", self.model_range_x_max)
+        self.model_range_y_min = QDoubleSpinBox()
+        self.model_range_y_min.setRange(-100000, 100000)
+        self.model_range_y_min.setValue(_v("range_y_min", -500))
+        layout.addRow("Y 最小 (μm):", self.model_range_y_min)
+        self.model_range_y_max = QDoubleSpinBox()
+        self.model_range_y_max.setRange(-100000, 100000)
+        self.model_range_y_max.setValue(_v("range_y_max", 500))
+        layout.addRow("Y 最大 (μm):", self.model_range_y_max)
+        self.model_range_z_min = QDoubleSpinBox()
+        self.model_range_z_min.setRange(-100000, 100000)
+        self.model_range_z_min.setValue(_v("range_z_min", -500))
+        layout.addRow("Z 最小 (μm):", self.model_range_z_min)
+        self.model_range_z_max = QDoubleSpinBox()
+        self.model_range_z_max.setRange(-100000, 100000)
+        self.model_range_z_max.setValue(_v("range_z_max", 500))
+        layout.addRow("Z 最大 (μm):", self.model_range_z_max)
+        self._update_model_range_editable()
+        self.model_use_manual_range.stateChanged.connect(self._update_model_range_editable)
+        
         group.setLayout(layout)
         self.noise_type_layout.addWidget(group)
+    
+    def _update_model_range_editable(self):
+        """Enable/disable manual range spinboxes based on checkbox."""
+        if not hasattr(self, "model_use_manual_range"):
+            return
+        enabled = self.model_use_manual_range.isChecked()
+        for name in ("model_range_x_min", "model_range_x_max", "model_range_y_min", "model_range_y_max",
+                     "model_range_z_min", "model_range_z_max"):
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(enabled)
     
     def _create_drift_type_settings_widget(self, drift_type: str, type_settings: Dict[str, Any]):
         """Create drift type specific settings widgets."""
@@ -664,6 +778,36 @@ class SettingsWidget(QWidget):
         if directory:
             self.base_path_save_dir.setText(directory)
     
+    def _make_row_with_comment(self, key: str, main_widget: QWidget) -> QWidget:
+        """Wrap a parameter widget with a comment button on the right."""
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.addWidget(main_widget)
+        comment_btn = QPushButton("…")
+        comment_btn.setToolTip("コメントを編集")
+        comment_btn.setFixedWidth(28)
+        comment_btn.clicked.connect(lambda: self._open_comment_popup(key))
+        row_layout.addWidget(comment_btn)
+        return row
+    
+    def _open_comment_popup(self, key: str):
+        """Open popup to edit comment for the given parameter key."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"コメント: {key}")
+        layout = QVBoxLayout(dlg)
+        te = QTextEdit()
+        te.setPlainText(self._param_comments.get(key, ""))
+        te.setPlaceholderText("このパラメータ用のコメントを入力…")
+        te.setMinimumSize(400, 120)
+        layout.addWidget(te)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        layout.addWidget(bb)
+        if dlg.exec_() == QDialog.Accepted:
+            self._param_comments[key] = te.toPlainText().strip()
+    
     def get_settings(self) -> Dict[str, Any]:
         """Get current settings from widgets.
         
@@ -677,6 +821,10 @@ class SettingsWidget(QWidget):
                 "fs": self.base_fs.value(),
                 "duration": self.base_duration.value(),
                 "random_seed": self.base_random_seed.value(),
+                "noise_compute_device": ["auto", "cpu", "gpu"][self.base_noise_compute_device.currentIndex()],
+            },
+            "cellSettings": {
+                "cell_body_radius_um": self.cell_body_radius_um.value() if hasattr(self, "cell_body_radius_um") else 7.5,
             },
             "spikeSettings": {
                 "rate": self.spike_rate.value(),
@@ -741,11 +889,21 @@ class SettingsWidget(QWidget):
         
         # Add noise type specific settings
         if self.noise_type.currentText() == "model" and hasattr(self, 'model_density'):
-            settings["noiseSettings"]["model"] = {
+            use_manual = getattr(self, "model_use_manual_range", None) and self.model_use_manual_range.isChecked()
+            model_dict = {
                 "density": self.model_density.value(),
                 "margin": self.model_margin.value(),
                 "inviolableArea": self.model_inviolable_area.value(),
+                "use_manual_range": use_manual,
             }
+            if hasattr(self, "model_range_x_min"):
+                model_dict["range_x_min"] = self.model_range_x_min.value()
+                model_dict["range_x_max"] = self.model_range_x_max.value()
+                model_dict["range_y_min"] = self.model_range_y_min.value()
+                model_dict["range_y_max"] = self.model_range_y_max.value()
+                model_dict["range_z_min"] = self.model_range_z_min.value()
+                model_dict["range_z_max"] = self.model_range_z_max.value()
+            settings["noiseSettings"]["model"] = model_dict
         
         # Add drift type specific settings
         if hasattr(self, 'drift_amplitude'):
@@ -755,6 +913,9 @@ class SettingsWidget(QWidget):
                 "frequency": self.drift_frequency.value(),
             }
         
+        # パラメータコメントを設定ファイルに含める（対応する値の横にコメントとして保存）
+        if getattr(self, "_param_comments", None):
+            settings["_comments"] = dict(self._param_comments)
         return settings
     
     def load_settings(self, settings: Dict[str, Any]):
@@ -764,6 +925,9 @@ class SettingsWidget(QWidget):
             settings: Settings dictionary
         """
         self.settings = settings
+        if getattr(self, "_param_comments", None) is not None:
+            self._param_comments.clear()
+            self._param_comments.update(settings.get("_comments", {}))
         
         # Load base settings
         base = settings.get("baseSettings", {})
@@ -771,8 +935,14 @@ class SettingsWidget(QWidget):
         self.base_fs.setValue(base.get("fs", 30000))
         self.base_duration.setValue(base.get("duration", 10))
         self.base_random_seed.setValue(base.get("random_seed", 0))
+        device = base.get("noise_compute_device", "auto")
+        self.base_noise_compute_device.setCurrentIndex({"auto": 0, "cpu": 1, "gpu": 2}.get(device, 0))
         if base.get("pathSaveDir"):
             self.base_path_save_dir.setText(str(base.get("pathSaveDir")))
+        # Load cell settings
+        cell = settings.get("cellSettings", {})
+        if hasattr(self, "cell_body_radius_um"):
+            self.cell_body_radius_um.setValue(cell.get("cell_body_radius_um", 7.5))
         
         # Load other settings similarly
         # (Implementation can be expanded as needed)

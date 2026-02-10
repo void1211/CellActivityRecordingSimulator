@@ -1,5 +1,7 @@
 """Core simulation logic."""
 
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional, Union
 import logging
@@ -12,10 +14,13 @@ from ..models.recording import Recording
 from ..settings.config import Settings, load_settings
 from ..generators.template import BaseTemplate
 from ..generators.noise import RandomNoise, DriftNoise, PowerLineNoise
-from ..generators.background import BackgroundUnitsGenerator  # 遅延インポートで問題なし
+from ..generators.background import (
+    BackgroundUnitsGenerator,
+    _compute_background_signal_one_contact,
+    _compute_background_signal_one_contact_cupy,
+)
 from ..utils.io import save_recording_data
 from ..utils.tools import make_save_dir
-from ..visualization.plots import plot_ground_truth_units, plot_signals
 
 
 class Simulator:
@@ -104,13 +109,13 @@ class Simulator:
             # Initialize save directory
             save_dir = self._init_save_dir(experiment_dir)
             
-            # Generate noise
-            logging.info("=== ノイズ生成と記録点への適用 ===")
-            bg_units = self._generate_background_noise(probe)
-            
-            # Generate spike templates
+            # Generate spike templates (stage 1: condition cells)
             logging.info("=== スパイク活動の生成 ===")
             self._generate_templates(gt_units.units)
+            
+            # Generate noise (condition units passed to avoid overlap and density bias)
+            logging.info("=== ノイズ生成と記録点への適用 ===")
+            bg_units = self._generate_background_noise(probe, condition_units=gt_units.units)
             
             # Generate signals
             logging.info("=== 信号生成 ===")
@@ -128,8 +133,9 @@ class Simulator:
             )
             logging.info("データ保存完了")
             
-            # Plot if requested
+            # Plot if requested (lazy import to avoid loading matplotlib at GUI startup)
             if plot:
+                from ..visualization.plots import plot_ground_truth_units, plot_signals
                 plot_ground_truth_units(gt_units.units, with_probe=True, probe=probe)
                 plot_signals(probe.contacts)
             
@@ -166,11 +172,15 @@ class Simulator:
     def _generate_background_noise(
         self,
         probe: ProbeObject,
+        condition_units: Optional[list] = None,
     ) -> Optional[BackgroundUnitsGenerator]:
         """Generate background noise.
         
         Args:
             probe: ProbeObject with contacts
+            condition_units: Optional list of condition (ground truth) units.
+                When provided, noise cells are placed avoiding overlap with these,
+                so density does not pile up around condition cells.
             
         Returns:
             BackgroundUnitsGenerator or None
@@ -187,19 +197,79 @@ class Simulator:
             bg_units = BackgroundUnitsGenerator.generate(
                 self.settings_dict,
                 probe,
+                condition_units=condition_units or [],
             )
-            for contact in tqdm(
-                probe.contacts,
-                desc="ノイズ割振中",
-                total=probe.get_contacts_num(),
-                position=0,
-            ):
-                noise = bg_units.make_background_activity(
-                    contact,
-                    self.settings_dict["spikeSettings"]["attenTime"],
-                    self.settings_dict,
-                )
-                contact.set_signal("background", noise)
+            if bg_units:
+                logging.info(f"ノイズ細胞の生成が完了: {len(bg_units.units)} 細胞")
+            atten_time = float(self.settings_dict["spikeSettings"]["attenTime"])
+            duration_samples = int(
+                self.settings_dict["baseSettings"]["duration"]
+                * self.settings_dict["baseSettings"]["fs"]
+            )
+            units_arrays = bg_units.get_units_arrays()
+            n_contacts = probe.get_contacts_num()
+            try:
+                import cupy as cp  # noqa: F401
+                _cupy_available = True
+            except ImportError:
+                _cupy_available = False
+            device_choice = (self.settings_dict.get("baseSettings") or {}).get("noise_compute_device", "auto")
+            use_gpu = (device_choice == "gpu" and _cupy_available) or (device_choice == "auto" and _cupy_available)
+            use_cpu = device_choice == "cpu" or not _cupy_available
+            if device_choice == "gpu" and not _cupy_available:
+                logging.warning("ノイズ計算: 設定は GPU ですが CuPy が利用できません。CPU で実行します。")
+            if use_gpu:
+                logging.info("ノイズ割振: GPU (CuPy) を使用します (設定: %s)", device_choice)
+                args_list = [
+                    (c.x, c.y, c.z, units_arrays, atten_time, duration_samples)
+                    for c in probe.contacts
+                ]
+                for i, contact in enumerate(tqdm(
+                    probe.contacts,
+                    desc="ノイズ割振中 (GPU)",
+                    total=n_contacts,
+                    position=0,
+                )):
+                    signal = _compute_background_signal_one_contact_cupy(args_list[i])
+                    contact.set_signal("background", signal)
+            elif use_cpu:
+                max_workers = min(n_contacts, (os.cpu_count() or 4))
+                if max_workers <= 1:
+                    logging.info("ノイズ割振: CPU (1プロセス) を使用します (設定: %s)", device_choice)
+                    for contact in tqdm(
+                        probe.contacts,
+                        desc="ノイズ割振中",
+                        total=n_contacts,
+                        position=0,
+                    ):
+                        noise = bg_units.make_background_activity(
+                            contact, atten_time, self.settings_dict
+                        )
+                        contact.set_signal("background", noise)
+                else:
+                    logging.info(
+                        "ノイズ割振: CPU (マルチプロセス, %s ワーカー) を使用します (設定: %s)",
+                        max_workers, device_choice
+                    )
+                    args_list = [
+                        (c.x, c.y, c.z, units_arrays, atten_time, duration_samples)
+                        for c in probe.contacts
+                    ]
+                    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                        futures = {
+                            executor.submit(_compute_background_signal_one_contact, args): i
+                            for i, args in enumerate(args_list)
+                        }
+                        for fut in tqdm(
+                            as_completed(futures),
+                            desc="ノイズ割振中",
+                            total=n_contacts,
+                            position=0,
+                        ):
+                            idx = futures[fut]
+                            signal = fut.result()
+                            probe.contacts[idx].set_signal("background", signal)
+            logging.info("ノイズの記録点への適用が完了しました")
         elif noise_type in ["normal", "gaussian"]:
             for contact in tqdm(
                 probe.contacts,
@@ -209,6 +279,7 @@ class Simulator:
             ):
                 noise = RandomNoise.generate(noise_type, self.settings_dict)
                 contact.set_signal("background", noise.signal)
+            logging.info("ノイズの記録点への適用が完了しました")
         elif noise_type == "none":
             import numpy as np
             for contact in tqdm(
@@ -218,6 +289,7 @@ class Simulator:
                 position=0,
             ):
                 contact.set_signal("background", np.zeros(duration_samples))
+            logging.info("ノイズの記録点への適用が完了しました")
         else:
             logging.warning(f"Unknown noise type: {noise_type}")
         
@@ -233,24 +305,26 @@ class Simulator:
         
         if spike_type in ["gabor", "exponential"]:
             if self.settings_dict["templateSimilarityControlSettings"]["enable"]:
-                # Generate similar templates for groups
-                for group_id in set(unit.group for unit in units):
-                    group_units = [u for u in units if u.group == group_id]
-                    base_template = None
-                    
-                    for unit in group_units:
-                        if base_template is None:
-                            if not self._is_valid_template(unit):
-                                unit.set_template_object(settings=self.settings_dict)
-                            base_template = unit.get_template_object()
-                        else:
-                            new_template = base_template.generate_similar_template(
-                                self.settings_dict
-                            )
-                            unit.set_template_object(template=new_template)
+                # Generate similar templates for groups (flatten for single tqdm)
+                base_by_group = {}
+                ordered = [
+                    u for group_id in sorted(set(unit.group for unit in units))
+                    for u in units if u.group == group_id
+                ]
+                for unit in tqdm(ordered, desc="条件細胞の生成", total=len(ordered)):
+                    g = unit.group
+                    if g not in base_by_group:
+                        if not self._is_valid_template(unit):
+                            unit.set_template_object(settings=self.settings_dict)
+                        base_by_group[g] = unit.get_template_object()
+                    else:
+                        new_template = base_by_group[g].generate_similar_template(
+                            self.settings_dict
+                        )
+                        unit.set_template_object(template=new_template)
             else:
                 # Generate independent templates
-                for unit in units:
+                for unit in tqdm(units, desc="条件細胞の生成", total=len(units)):
                     if not self._is_valid_template(unit):
                         unit.set_template_object(settings=self.settings_dict)
         elif spike_type == "template":
@@ -314,3 +388,4 @@ class Simulator:
             # Add drift and power line noise
             contact.set_signal("drift", drift.signal)
             contact.set_signal("power", power_line_noise.signal)
+        logging.info("チャンネル信号の生成が完了しました")

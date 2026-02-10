@@ -11,29 +11,10 @@ try:
         QTabWidget, QLabel, QLineEdit, QTextEdit, QProgressBar,
         QGridLayout, QComboBox, QGroupBox, QInputDialog
     )
-    from PyQt5.QtCore import Qt, QThread, pyqtSignal
-    from PyQt5.QtGui import QTextCursor
+    from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSettings
     PYQT_AVAILABLE = True
-    PYQT_VERSION = 5
 except ImportError:
-    try:
-        from PyQt6.QtWidgets import (
-            QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QPushButton, QFileDialog, QMessageBox, QStatusBar, QMenuBar, QMenu,
-            QTabWidget, QLabel, QLineEdit, QTextEdit, QProgressBar,
-            QGridLayout, QComboBox, QGroupBox, QInputDialog
-        )
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal
-        from PyQt6.QtGui import QTextCursor
-        PYQT_AVAILABLE = True
-        PYQT_VERSION = 6
-    except ImportError:
-        PYQT_AVAILABLE = False
-        PYQT_VERSION = None
-
-if PYQT_AVAILABLE:
-    # Import will be done in methods to handle both relative and absolute imports
-    pass
+    PYQT_AVAILABLE = False
 
 
 class SimulationThread(QThread):
@@ -41,6 +22,7 @@ class SimulationThread(QThread):
     
     finished = pyqtSignal(bool, str)
     log_message = pyqtSignal(str)
+    progress_update = pyqtSignal(str, int)  # operation name, percent (0-100)
     
     def __init__(self, project_root: Path, example_dir: Optional[str], conditions: str,
                  test_mode: bool, plot: bool, debug: bool):
@@ -86,87 +68,57 @@ class SimulationThread(QThread):
         old_stderr = sys.stderr
         
         class StreamCapture:
-            """Capture stdout/stderr and emit to signal."""
-            def __init__(self, signal):
-                self.signal = signal
+            """Capture stdout/stderr: progress lines -> progress_update, other lines -> log_message."""
+            def __init__(self, log_signal, progress_signal):
+                self.log_signal = log_signal
+                self.progress_signal = progress_signal
                 self.buffer = ""
-                self.last_progress_lines = {}  # Store last progress line for each progress bar name
             
-            def _extract_progress_name(self, line):
-                """Extract progress bar name from line (e.g., 'ノイズ割振中' from 'ノイズ割振中: 12%|...')."""
+            def _parse_tqdm_line(self, line):
+                """Extract (name, percent) from tqdm line or None if not tqdm."""
                 import re
-                # Match pattern like "名前: XX%|..."
-                match = re.match(r'^([^:]+):\s*\d+%', line)
+                # tqdm 形式: "desc:  N%|..." または "desc:  N%" のみ（改行で分割される場合あり）
+                match = re.search(r'([^:]+):\s*(\d+)%', line)
                 if match:
-                    return match.group(1).strip()
+                    name = match.group(1).strip()
+                    percent = min(100, max(0, int(match.group(2))))
+                    return (name, percent)
                 return None
             
             def write(self, text):
-                # Filter out ANSI escape sequences and tqdm control characters
                 import re
-                # Remove ANSI escape sequences
                 text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
-                # Remove carriage return
-                text = text.replace('\r', '')
-                
+                # tqdm は \r で同じ行を上書きするため、\r を改行として扱い進捗を都度更新する
+                text = text.replace('\r', '\n')
                 self.buffer += text
-                # Emit complete lines
                 while '\n' in self.buffer:
                     line, self.buffer = self.buffer.split('\n', 1)
                     line = line.strip()
-                    
-                    # Skip empty lines
                     if not line:
                         continue
-                    
-                    # Check if this is a tqdm progress line (contains % and |)
-                    if '%' in line and '|' in line:
-                        # Extract progress bar name
-                        progress_name = self._extract_progress_name(line)
-                        if progress_name:
-                            # Store last progress line for this progress bar
-                            self.last_progress_lines[progress_name] = line
-                        else:
-                            # If we can't extract name, just store as generic
-                            self.last_progress_lines['_generic'] = line
+                    parsed = self._parse_tqdm_line(line)
+                    if parsed is not None:
+                        name, percent = parsed
+                        self.progress_signal.emit(name, percent)
                     else:
-                        # Emit all stored progress lines before emitting regular line
-                        for progress_line in self.last_progress_lines.values():
-                            self.signal.emit(progress_line)
-                        self.last_progress_lines.clear()
-                        # Emit regular line
-                        self.signal.emit(line)
+                        self.log_signal.emit(line)
                 return len(text)
             
             def flush(self):
-                # Emit remaining buffer if any
+                import re
                 if self.buffer.strip():
                     line = self.buffer.rstrip()
-                    # Remove ANSI escape sequences
-                    import re
                     line = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', line)
                     if line:
-                        # Check if it's a progress line
-                        if '%' in line and '|' in line:
-                            progress_name = self._extract_progress_name(line)
-                            if progress_name:
-                                self.last_progress_lines[progress_name] = line
-                            else:
-                                self.last_progress_lines['_generic'] = line
+                        parsed = self._parse_tqdm_line(line)
+                        if parsed is not None:
+                            self.progress_signal.emit(parsed[0], parsed[1])
                         else:
-                            # Emit all stored progress lines before emitting regular line
-                            for progress_line in self.last_progress_lines.values():
-                                self.signal.emit(progress_line)
-                            self.last_progress_lines.clear()
-                            self.signal.emit(line)
+                            self.log_signal.emit(line)
                     self.buffer = ""
-                # Emit all remaining progress lines
-                for progress_line in self.last_progress_lines.values():
-                    self.signal.emit(progress_line)
-                self.last_progress_lines.clear()
         
-        stdout_capture = StreamCapture(self.log_message)
-        stderr_capture = StreamCapture(self.log_message)
+        stdout_capture = StreamCapture(self.log_message, self.progress_update)
+        stderr_capture = StreamCapture(self.log_message, self.progress_update)
         
         try:
             sys.stdout = stdout_capture
@@ -228,13 +180,30 @@ class MainWindow(QMainWindow):
         self.cells_window: Optional[QMainWindow] = None
         self.probe_window: Optional[QMainWindow] = None
         
-        # Track progress bar lines for updating
-        self.progress_line_indices = {}  # Map progress bar name to line index in log
+        # 進捗セグメント: tqdm の操作名 -> (全体の開始%, 幅%)。逆戻りしないよう各処理に固有の区間を割り当て
+        self._tqdm_to_segment = {
+            "条件細胞の生成": (0, 33),
+            "背景活動細胞生成中": (33, 17),
+            "ノイズ割振中": (50, 16),
+            "ノイズ割振中 (GPU)": (50, 16),
+            "チャンネル信号生成中": (66, 34),
+        }
+        # 表示用ラベル（ステージ名）
+        self._tqdm_to_label = {
+            "条件細胞の生成": "条件細胞の生成",
+            "背景活動細胞生成中": "ノイズ細胞の生成",
+            "ノイズ割振中": "ノイズ細胞の生成",
+            "ノイズ割振中 (GPU)": "ノイズ細胞の生成",
+            "チャンネル信号生成中": "チャンネル信号の生成",
+        }
         
         # Loaded settings data
         self.loaded_settings: Optional[dict] = None
+        self.loaded_settings_path: Optional[Path] = None  # Path from which settings were loaded (condition dir or external file)
         self.loaded_cells_data: Optional[dict] = None
+        self.loaded_cells_path: Optional[Path] = None
         self.loaded_probe_data: Optional[dict] = None
+        self.loaded_probe_path: Optional[Path] = None
         
         # Central widget
         central_widget = QWidget()
@@ -245,16 +214,16 @@ class MainWindow(QMainWindow):
         grid_layout.setSpacing(5)
         
         # Top row: Settings | Plot
-        # Left: Settings section
-        settings_group = QWidget()
+        # Left: Three visually separated sections (設定 / 細胞配置 / 電極配置)
+        left_column = QWidget()
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(5, 5, 5, 5)
+        left_layout.setSpacing(10)
+
+        # --- 設定 (Settings) ---
+        settings_group = QGroupBox("設定")
         settings_layout = QVBoxLayout(settings_group)
-        settings_layout.setContentsMargins(5, 5, 5, 5)
-        
-        settings_title = QLabel("設定")
-        settings_title.setStyleSheet("font-size: 14px; font-weight: bold;")
-        settings_layout.addWidget(settings_title)
-        
-        # Example directory
+        # 実験ディレクトリ: PATH [参照]
         dir_layout = QHBoxLayout()
         dir_layout.addWidget(QLabel("実験ディレクトリ:"))
         self.example_dir_input = QLineEdit()
@@ -265,54 +234,61 @@ class MainWindow(QMainWindow):
         browse_dir_btn.clicked.connect(self._browse_example_dir)
         dir_layout.addWidget(browse_dir_btn)
         settings_layout.addLayout(dir_layout)
-        
-        # Condition directory selection
+        # 条件ディレクトリ: [combo] [更新] [新規作成]
         condition_layout = QHBoxLayout()
         condition_layout.addWidget(QLabel("条件ディレクトリ:"))
         self.condition_combo = QComboBox()
-        self.condition_combo.setEditable(True)  # Allow editing for new directory names
+        self.condition_combo.setEditable(True)
         self.condition_combo.currentTextChanged.connect(self._on_condition_changed)
         self.condition_combo.lineEdit().editingFinished.connect(self._on_condition_edited)
         condition_layout.addWidget(self.condition_combo)
-        refresh_btn = QPushButton("更新")
-        refresh_btn.clicked.connect(self._refresh_conditions)
-        condition_layout.addWidget(refresh_btn)
         new_condition_btn = QPushButton("新規作成")
         new_condition_btn.clicked.connect(self._create_new_condition)
         condition_layout.addWidget(new_condition_btn)
         settings_layout.addLayout(condition_layout)
-        
-        # File status
-        status_group = QGroupBox("ファイル状態")
-        status_layout = QVBoxLayout(status_group)
         self.settings_status_label = QLabel("設定: 未読み込み")
-        self.cells_status_label = QLabel("細胞配置: 未読み込み")
-        self.probe_status_label = QLabel("電極配置: 未読み込み")
-        status_layout.addWidget(self.settings_status_label)
-        status_layout.addWidget(self.cells_status_label)
-        status_layout.addWidget(self.probe_status_label)
-        settings_layout.addWidget(status_group)
-        
-        # Configuration buttons
-        config_layout = QVBoxLayout()
-        
+        settings_layout.addWidget(self.settings_status_label)
         self.settings_btn = QPushButton("設定を開く")
         self.settings_btn.clicked.connect(self._open_settings)
-        self.settings_btn.setEnabled(False)  # Initially disabled
-        config_layout.addWidget(self.settings_btn)
-        
+        self.settings_btn.setEnabled(False)
+        settings_layout.addWidget(self.settings_btn)
+        self.load_settings_file_btn = QPushButton("設定ファイルを読み込み")
+        self.load_settings_file_btn.clicked.connect(self._load_settings_from_file)
+        self.load_settings_file_btn.setToolTip("任意のパスから settings.json を読み込む")
+        settings_layout.addWidget(self.load_settings_file_btn)
+        left_layout.addWidget(settings_group)
+
+        # --- 細胞配置 (Cells) ---
+        cells_group = QGroupBox("細胞配置")
+        cells_layout = QVBoxLayout(cells_group)
+        self.cells_status_label = QLabel("細胞配置: 未読み込み")
+        cells_layout.addWidget(self.cells_status_label)
         self.cells_btn = QPushButton("細胞配置を開く")
         self.cells_btn.clicked.connect(self._open_cells_config)
-        self.cells_btn.setEnabled(False)  # Initially disabled
-        config_layout.addWidget(self.cells_btn)
-        
+        self.cells_btn.setEnabled(False)
+        cells_layout.addWidget(self.cells_btn)
+        self.load_cells_file_btn = QPushButton("細胞配置ファイルを読み込み")
+        self.load_cells_file_btn.clicked.connect(self._load_cells_from_file)
+        self.load_cells_file_btn.setToolTip("任意のパスから cells.json を読み込む")
+        cells_layout.addWidget(self.load_cells_file_btn)
+        left_layout.addWidget(cells_group)
+
+        # --- 電極配置 (Probe) ---
+        probe_group = QGroupBox("電極配置")
+        probe_layout = QVBoxLayout(probe_group)
+        self.probe_status_label = QLabel("電極配置: 未読み込み")
+        probe_layout.addWidget(self.probe_status_label)
         self.probe_btn = QPushButton("電極配置を開く")
         self.probe_btn.clicked.connect(self._open_probe_config)
-        self.probe_btn.setEnabled(False)  # Initially disabled
-        config_layout.addWidget(self.probe_btn)
-        
-        settings_layout.addLayout(config_layout)
-        settings_layout.addStretch()
+        self.probe_btn.setEnabled(False)
+        probe_layout.addWidget(self.probe_btn)
+        self.load_probe_file_btn = QPushButton("電極配置ファイルを読み込み")
+        self.load_probe_file_btn.clicked.connect(self._load_probe_from_file)
+        self.load_probe_file_btn.setToolTip("任意のパスから probe.json を読み込む")
+        probe_layout.addWidget(self.load_probe_file_btn)
+        left_layout.addWidget(probe_group)
+
+        left_layout.addStretch()
         
         # Right: Plot section
         plot_group = QWidget()
@@ -327,6 +303,10 @@ class MainWindow(QMainWindow):
         try:
             from .plot_widget_qt import PlotWidget
             self.plot_widget = PlotWidget()
+            if hasattr(self.plot_widget, "cells_edited") and self.plot_widget.cells_edited is not None:
+                self.plot_widget.cells_edited.connect(self._on_plot_cells_edited)
+            if hasattr(self.plot_widget, "probe_edited") and self.plot_widget.probe_edited is not None:
+                self.plot_widget.probe_edited.connect(self._on_plot_probe_edited)
             plot_layout.addWidget(self.plot_widget)
         except ImportError as e:
             # Fallback if plot widget cannot be imported
@@ -342,7 +322,7 @@ class MainWindow(QMainWindow):
         plot_layout.addStretch()
         
         # Add top row to grid (row 0)
-        grid_layout.addWidget(settings_group, 0, 0, 1, 1)
+        grid_layout.addWidget(left_column, 0, 0, 1, 1)
         grid_layout.addWidget(plot_group, 0, 1, 1, 1)
         
         # Bottom row: Control | Log
@@ -371,9 +351,15 @@ class MainWindow(QMainWindow):
         
         control_layout.addLayout(button_layout)
         
-        # Progress bar
+        # Progress (only for long-running operations; not shown in log)
+        self.progress_label = QLabel("")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setStyleSheet("color: #333; font-size: 12px;")
+        self.progress_label.setVisible(False)
+        control_layout.addWidget(self.progress_label)
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
+        self.progress_bar.setRange(0, 100)
         control_layout.addWidget(self.progress_bar)
         
         control_layout.addStretch()
@@ -412,9 +398,12 @@ class MainWindow(QMainWindow):
         
         # Status bar
         self.statusBar().showMessage("準備完了")
-        
+
         # Menu bar
         self._create_menu()
+
+        # Restore last experiment dir after all widgets exist (avoids signal firing before condition_combo exists)
+        self._restore_last_experiment_dir()
     
     def _create_menu(self):
         """Create menu bar."""
@@ -424,6 +413,10 @@ class MainWindow(QMainWindow):
         file_menu.addAction("終了", self.close)
         
         config_menu = menubar.addMenu("設定")
+        config_menu.addAction("設定ファイルを読み込み...", self._load_settings_from_file)
+        config_menu.addAction("細胞配置ファイルを読み込み...", self._load_cells_from_file)
+        config_menu.addAction("電極配置ファイルを読み込み...", self._load_probe_from_file)
+        config_menu.addSeparator()
         self.settings_action = config_menu.addAction("シミュレーション設定", self._open_settings)
         self.settings_action.setEnabled(False)  # Initially disabled
         self.cells_action = config_menu.addAction("細胞配置", self._open_cells_config)
@@ -431,12 +424,40 @@ class MainWindow(QMainWindow):
         self.probe_action = config_menu.addAction("電極配置", self._open_probe_config)
         self.probe_action.setEnabled(False)  # Initially disabled
     
+    def _settings(self) -> "QSettings":
+        """Return QSettings instance for this application."""
+        return QSettings("CellActivityRecordingSimulator", "CARS")
+
+    def _restore_last_experiment_dir(self):
+        """Restore last used experiment directory from saved settings."""
+        s = self._settings()
+        last_dir = s.value("main/last_experiment_dir", "", type=str) or ""
+        if last_dir and Path(last_dir).exists():
+            self.example_dir_input.setText(last_dir)
+            self.example_dir = last_dir
+            self._refresh_conditions()
+            self._update_config_buttons_state()
+
+    def _save_experiment_dir(self, directory: str):
+        """Save experiment directory to settings for next session."""
+        if directory:
+            s = self._settings()
+            s.setValue("main/last_experiment_dir", directory)
+            s.sync()
+
     def _browse_example_dir(self):
         """Browse for example directory."""
-        directory = QFileDialog.getExistingDirectory(self, "実験ディレクトリを選択")
+        s = self._settings()
+        start_dir = s.value("main/last_experiment_dir", "", type=str) or ""
+        if not start_dir or not Path(start_dir).exists():
+            start_dir = ""
+        directory = QFileDialog.getExistingDirectory(
+            self, "実験ディレクトリを選択", start_dir
+        )
         if directory:
             self.example_dir_input.setText(directory)
             self.example_dir = directory
+            self._save_experiment_dir(directory)
             self._refresh_conditions()
             self._update_config_buttons_state()
     
@@ -450,8 +471,19 @@ class MainWindow(QMainWindow):
             self._update_file_status()
         self._update_config_buttons_state()
     
+    def _get_condition_path(self) -> Optional[Path]:
+        """条件ディレクトリの実際のパス（絶対パスの場合はそのまま、相対の場合は実験ディレクトリ直下）。"""
+        if not self.condition_dir or self.condition_dir == "(条件ディレクトリが見つかりません)":
+            return None
+        p = Path(self.condition_dir)
+        if p.is_absolute():
+            return p
+        if self.example_dir:
+            return Path(self.example_dir) / self.condition_dir
+        return None
+
     def _refresh_conditions(self):
-        """Refresh condition directories list."""
+        """Refresh condition directories list (under experiment dir)."""
         self.condition_combo.clear()
         if not self.example_dir:
             return
@@ -461,17 +493,16 @@ class MainWindow(QMainWindow):
             if not example_path.exists():
                 return
             
-            # Find condition directories
+            # 条件ディレクトリ: 実験ディレクトリ直下のすべてのサブディレクトリ
             condition_dirs = []
             for item in example_path.iterdir():
-                if item.is_dir() and item.name.startswith("condition"):
+                if item.is_dir():
                     condition_dirs.append(item.name)
             
             condition_dirs.sort()
             
             if condition_dirs:
                 self.condition_combo.addItems(condition_dirs)
-                # Auto-select first condition if available
                 if self.condition_combo.count() > 0:
                     self.condition_combo.setCurrentIndex(0)
             else:
@@ -481,7 +512,7 @@ class MainWindow(QMainWindow):
     
     def _update_config_buttons_state(self):
         """Update the enabled state of configuration buttons based on directory selection."""
-        enabled = bool(self.example_dir and self.condition_dir)
+        enabled = bool(self._get_condition_path())
         self.settings_btn.setEnabled(enabled)
         self.cells_btn.setEnabled(enabled)
         self.probe_btn.setEnabled(enabled)
@@ -498,20 +529,19 @@ class MainWindow(QMainWindow):
             self._update_config_buttons_state()
             return
         
-        # Auto-detect mode based on directory existence
-        if self.example_dir:
-            condition_path = Path(self.example_dir) / condition_name
-            self.condition_dir = condition_name
-            if condition_path.exists():
-                # Existing directory - auto-load files
-                self._load_existing_files()
-            else:
-                # New directory - clear loaded data
-                self.loaded_settings = None
-                self.loaded_cells_data = None
-                self.loaded_probe_data = None
-            self._update_file_status()
-            self._update_config_buttons_state()
+        self.condition_dir = condition_name
+        condition_path = self._get_condition_path()
+        if condition_path and condition_path.exists():
+            self._load_existing_files()
+        elif condition_path and self.example_dir and not condition_path.exists():
+            self.loaded_settings = None
+            self.loaded_settings_path = None
+            self.loaded_cells_data = None
+            self.loaded_cells_path = None
+            self.loaded_probe_data = None
+            self.loaded_probe_path = None
+        self._update_file_status()
+        self._update_config_buttons_state()
     
     def _on_condition_edited(self):
         """Handle condition directory name editing finished."""
@@ -520,12 +550,10 @@ class MainWindow(QMainWindow):
             return
         
         # Check if it's a new directory
-        if self.example_dir:
-            condition_path = Path(self.example_dir) / condition_name
-            if not condition_path.exists():
-                # New directory - update status
-                self.condition_dir = condition_name
-                self._update_file_status()
+        self.condition_dir = condition_name
+        condition_path = self._get_condition_path()
+        if self.example_dir and condition_path and not condition_path.exists():
+            self._update_file_status()
     
     def _create_new_condition(self):
         """Create a new condition directory."""
@@ -576,8 +604,11 @@ class MainWindow(QMainWindow):
             
             # Clear loaded data for new directory (auto-detect mode)
             self.loaded_settings = None
+            self.loaded_settings_path = None
             self.loaded_cells_data = None
+            self.loaded_cells_path = None
             self.loaded_probe_data = None
+            self.loaded_probe_path = None
             
             self._update_file_status()
             self._update_config_buttons_state()
@@ -589,11 +620,12 @@ class MainWindow(QMainWindow):
     
     def _load_existing_files(self):
         """Load existing configuration files from condition directory."""
-        if not self.example_dir or not self.condition_dir:
+        condition_path = self._get_condition_path()
+        if not condition_path:
             return
         
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            condition_path = Path(self.example_dir) / self.condition_dir
             
             # Load settings.json
             settings_path = condition_path / "settings.json"
@@ -601,12 +633,14 @@ class MainWindow(QMainWindow):
                 import json
                 with open(settings_path, "r", encoding="utf-8") as f:
                     self.loaded_settings = json.load(f)
+                self.loaded_settings_path = settings_path
                 try:
                     self.log_text.append(f"設定ファイルを読み込みました: {settings_path}")
                 except RuntimeError:
                     pass  # Widget already deleted
             else:
                 self.loaded_settings = None
+                self.loaded_settings_path = None
             
             # Load cells.json
             cells_path = condition_path / "cells.json"
@@ -614,12 +648,14 @@ class MainWindow(QMainWindow):
                 import json
                 with open(cells_path, "r", encoding="utf-8") as f:
                     self.loaded_cells_data = json.load(f)
+                self.loaded_cells_path = cells_path
                 try:
                     self.log_text.append(f"細胞配置ファイルを読み込みました: {cells_path}")
                 except RuntimeError:
                     pass  # Widget already deleted
             else:
                 self.loaded_cells_data = None
+                self.loaded_cells_path = None
             
             # Load probe.json
             probe_path = condition_path / "probe.json"
@@ -627,12 +663,14 @@ class MainWindow(QMainWindow):
                 import json
                 with open(probe_path, "r", encoding="utf-8") as f:
                     self.loaded_probe_data = json.load(f)
+                self.loaded_probe_path = probe_path
                 try:
                     self.log_text.append(f"電極配置ファイルを読み込みました: {probe_path}")
                 except RuntimeError:
                     pass  # Widget already deleted
             else:
                 self.loaded_probe_data = None
+                self.loaded_probe_path = None
             
             self._update_file_status()
             # Update plots after loading files
@@ -641,27 +679,54 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'plot_widget') and hasattr(self.plot_widget, 'signal_tab'):
                 if self.plot_widget.signal_tab is not None:
                     self.plot_widget.signal_tab.set_probe_data(self.loaded_probe_data)
+            # Load existing channel signal results (cars) if present
+            cars_dir = condition_path / "cars"
+            if cars_dir.exists():
+                self._load_signal_data()
+                if (cars_dir / "signalRaw.npy").exists():
+                    try:
+                        self.log_text.append(f"チャンネル信号を読み込みました: {cars_dir}")
+                    except RuntimeError:
+                        pass  # Widget already deleted
         except Exception as e:
             try:
                 self.log_text.append(f"ファイル読み込みエラー: {str(e)}")
             except RuntimeError:
                 pass  # Widget already deleted
             QMessageBox.warning(self, "エラー", f"ファイルの読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
     
     def _update_file_status(self):
         """Update file status labels."""
-        if not self.example_dir or not self.condition_dir:
-            self.settings_status_label.setText("設定: 未読み込み")
-            self.cells_status_label.setText("細胞配置: 未読み込み")
-            self.probe_status_label.setText("電極配置: 未読み込み")
+        condition_path = self._get_condition_path()
+        if not condition_path:
+            # No condition dir: show status from externally loaded paths if any
+            if self.loaded_settings is not None and self.loaded_settings_path is not None:
+                self.settings_status_label.setText(f"設定: ✓ 読み込み済み ({self.loaded_settings_path.name})")
+                self.settings_status_label.setStyleSheet("color: green;")
+            else:
+                self.settings_status_label.setText("設定: 未読み込み")
+                self.settings_status_label.setStyleSheet("")
+            if self.loaded_cells_data is not None and self.loaded_cells_path is not None:
+                self.cells_status_label.setText(f"細胞配置: ✓ 読み込み済み ({self.loaded_cells_path.name})")
+                self.cells_status_label.setStyleSheet("color: green;")
+            else:
+                self.cells_status_label.setText("細胞配置: 未読み込み")
+                self.cells_status_label.setStyleSheet("")
+            if self.loaded_probe_data is not None and self.loaded_probe_path is not None:
+                self.probe_status_label.setText(f"電極配置: ✓ 読み込み済み ({self.loaded_probe_path.name})")
+                self.probe_status_label.setStyleSheet("color: green;")
+            else:
+                self.probe_status_label.setText("電極配置: 未読み込み")
+                self.probe_status_label.setStyleSheet("")
             return
         
-        condition_path = Path(self.example_dir) / self.condition_dir
-        
-        # Settings status
+        # Settings status: may come from condition dir or from external file (loaded_settings_path)
         settings_path = condition_path / "settings.json"
-        if settings_path.exists() and self.loaded_settings:
-            self.settings_status_label.setText(f"設定: ✓ 読み込み済み ({settings_path.name})")
+        if self.loaded_settings is not None:
+            display_name = (self.loaded_settings_path.name if self.loaded_settings_path else settings_path.name) if settings_path.exists() else (self.loaded_settings_path.name if self.loaded_settings_path else "読み込み済み")
+            self.settings_status_label.setText(f"設定: ✓ 読み込み済み ({display_name})")
             self.settings_status_label.setStyleSheet("color: green;")
         elif settings_path.exists():
             self.settings_status_label.setText(f"設定: ⚠ ファイルあり ({settings_path.name})")
@@ -670,10 +735,11 @@ class MainWindow(QMainWindow):
             self.settings_status_label.setText("設定: ✗ ファイルなし")
             self.settings_status_label.setStyleSheet("color: red;")
         
-        # Cells status
+        # Cells status (may come from condition dir or external file)
         cells_path = condition_path / "cells.json"
-        if cells_path.exists() and self.loaded_cells_data:
-            self.cells_status_label.setText(f"細胞配置: ✓ 読み込み済み ({cells_path.name})")
+        if self.loaded_cells_data is not None:
+            display_name = (self.loaded_cells_path.name if self.loaded_cells_path else cells_path.name) if cells_path.exists() else (self.loaded_cells_path.name if self.loaded_cells_path else "読み込み済み")
+            self.cells_status_label.setText(f"細胞配置: ✓ 読み込み済み ({display_name})")
             self.cells_status_label.setStyleSheet("color: green;")
         elif cells_path.exists():
             self.cells_status_label.setText(f"細胞配置: ⚠ ファイルあり ({cells_path.name})")
@@ -682,10 +748,11 @@ class MainWindow(QMainWindow):
             self.cells_status_label.setText("細胞配置: ✗ ファイルなし")
             self.cells_status_label.setStyleSheet("color: red;")
         
-        # Probe status
+        # Probe status (may come from condition dir or external file)
         probe_path = condition_path / "probe.json"
-        if probe_path.exists() and self.loaded_probe_data:
-            self.probe_status_label.setText(f"電極配置: ✓ 読み込み済み ({probe_path.name})")
+        if self.loaded_probe_data is not None:
+            display_name = (self.loaded_probe_path.name if self.loaded_probe_path else probe_path.name) if probe_path.exists() else (self.loaded_probe_path.name if self.loaded_probe_path else "読み込み済み")
+            self.probe_status_label.setText(f"電極配置: ✓ 読み込み済み ({display_name})")
             self.probe_status_label.setStyleSheet("color: green;")
         elif probe_path.exists():
             self.probe_status_label.setText(f"電極配置: ⚠ ファイルあり ({probe_path.name})")
@@ -694,6 +761,82 @@ class MainWindow(QMainWindow):
             self.probe_status_label.setText("電極配置: ✗ ファイルなし")
             self.probe_status_label.setStyleSheet("color: red;")
     
+    def _load_settings_from_file(self):
+        """Load settings from a JSON file at an arbitrary path (not limited to condition dir)."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "設定ファイルを開く", "", "JSON (*.json);;All Files (*)"
+        )
+        if not file_path:
+            return
+        import json
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                self.loaded_settings = json.load(f)
+            self.loaded_settings_path = Path(file_path)
+            self._update_file_status()
+            try:
+                self.log_text.append(f"設定ファイルを読み込みました: {file_path}")
+            except RuntimeError:
+                pass
+            QMessageBox.information(self, "読み込み完了", f"設定を読み込みました:\n{file_path}")
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"設定ファイルの読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _load_cells_from_file(self):
+        """Load cells configuration from a JSON file at an arbitrary path."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "細胞配置ファイルを開く", "", "JSON (*.json);;All Files (*)"
+        )
+        if not file_path:
+            return
+        import json
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                self.loaded_cells_data = json.load(f)
+            self.loaded_cells_path = Path(file_path)
+            self._update_file_status()
+            self._update_plots()
+            try:
+                self.log_text.append(f"細胞配置ファイルを読み込みました: {file_path}")
+            except RuntimeError:
+                pass
+            QMessageBox.information(self, "読み込み完了", f"細胞配置を読み込みました:\n{file_path}")
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"細胞配置ファイルの読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _load_probe_from_file(self):
+        """Load probe configuration from a JSON file at an arbitrary path."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "電極配置ファイルを開く", "", "JSON (*.json);;All Files (*)"
+        )
+        if not file_path:
+            return
+        import json
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                self.loaded_probe_data = json.load(f)
+            self.loaded_probe_path = Path(file_path)
+            self._update_file_status()
+            self._update_plots()
+            if hasattr(self, "plot_widget") and hasattr(self.plot_widget, "signal_tab") and self.plot_widget.signal_tab is not None:
+                self.plot_widget.signal_tab.set_probe_data(self.loaded_probe_data)
+            try:
+                self.log_text.append(f"電極配置ファイルを読み込みました: {file_path}")
+            except RuntimeError:
+                pass
+            QMessageBox.information(self, "読み込み完了", f"電極配置を読み込みました:\n{file_path}")
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"電極配置ファイルの読み込みに失敗しました:\n{str(e)}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def _open_settings(self):
         """Open settings widget in a new window."""
         try:
@@ -720,8 +863,9 @@ class MainWindow(QMainWindow):
             # Pass loaded settings if available (auto-detect: if loaded_settings exists, use it)
             initial_settings = self.loaded_settings if self.loaded_settings is not None else None
             save_path = None
-            if self.example_dir and self.condition_dir:
-                save_path = Path(self.example_dir) / self.condition_dir / "settings.json"
+            cond_path = self._get_condition_path()
+            if cond_path:
+                save_path = cond_path / "settings.json"
             
             # Callback to update main window after save
             def on_settings_saved():
@@ -784,8 +928,9 @@ class MainWindow(QMainWindow):
             # Use loaded data if available, otherwise try to load from directory
             cells_data = None
             save_path = None
-            if self.example_dir and self.condition_dir:
-                cells_path = Path(self.example_dir) / self.condition_dir / "cells.json"
+            cond_path = self._get_condition_path()
+            if cond_path:
+                cells_path = cond_path / "cells.json"
                 save_path = cells_path
                 if self.loaded_cells_data:
                     cells_data = self.loaded_cells_data
@@ -858,8 +1003,9 @@ class MainWindow(QMainWindow):
             # Use loaded data if available, otherwise try to load from directory
             probe_data = None
             save_path = None
-            if self.example_dir and self.condition_dir:
-                probe_path = Path(self.example_dir) / self.condition_dir / "probe.json"
+            cond_path = self._get_condition_path()
+            if cond_path:
+                probe_path = cond_path / "probe.json"
                 save_path = probe_path
                 if self.loaded_probe_data:
                     probe_data = self.loaded_probe_data
@@ -920,12 +1066,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "警告", "実験ディレクトリを選択してください")
             return
         
-        if not self.condition_dir:
+        condition_path = self._get_condition_path()
+        if not condition_path:
             QMessageBox.warning(self, "警告", "条件ディレクトリを選択してください")
             return
         
         # Check required files exist
-        condition_path = Path(self.example_dir) / self.condition_dir
         settings_path = condition_path / "settings.json"
         cells_path = condition_path / "cells.json"
         probe_path = condition_path / "probe.json"
@@ -966,8 +1112,11 @@ class MainWindow(QMainWindow):
         self.is_running = True
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
+        self.progress_label.setText("条件細胞の生成 (準備中...)")
+        self.progress_label.setVisible(True)
         self.progress_bar.setVisible(True)
-        self.progress_bar.setRange(0, 0)  # Indeterminate progress
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
         self.statusBar().showMessage("シミュレーション実行中...")
         
         # Get project root
@@ -987,6 +1136,7 @@ class MainWindow(QMainWindow):
         )
         self.simulation_thread.finished.connect(self._simulation_finished)
         self.simulation_thread.log_message.connect(self._append_log)
+        self.simulation_thread.progress_update.connect(self._on_progress_update)
         self.simulation_thread.start()
     
     def _stop_simulation(self):
@@ -1006,6 +1156,8 @@ class MainWindow(QMainWindow):
         self.is_running = False
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
+        self.progress_label.setVisible(False)
+        self.progress_label.setText("")
         self.progress_bar.setVisible(False)
         
         if success:
@@ -1013,6 +1165,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "成功", message)
             # Load signal data for plotting
             self._load_signal_data()
+            # Refresh combined plot so noise cells from cars dir are shown
+            self._update_plots()
         else:
             self.statusBar().showMessage("シミュレーション失敗")
             QMessageBox.critical(self, "エラー", message)
@@ -1025,12 +1179,14 @@ class MainWindow(QMainWindow):
         if self.plot_widget.signal_tab is None:
             return
         
-        if not self.example_dir or not self.condition_dir:
+        condition_path = self._get_condition_path()
+        if not condition_path:
             return
         
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             # Find signal files in cars directory
-            cars_dir = Path(self.example_dir) / self.condition_dir / "cars"
+            cars_dir = condition_path / "cars"
             if not cars_dir.exists():
                 return
             
@@ -1048,81 +1204,77 @@ class MainWindow(QMainWindow):
                 self.plot_widget.signal_tab.set_probe_data(self.loaded_probe_data)
         except Exception as e:
             print(f"Error loading signal data: {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+    
+    def _on_progress_update(self, operation_name: str, percent: int):
+        """進捗を更新。各 tqdm 操作に固有のセグメントを割り当て、バーが逆戻りしないようにする。"""
+        segment = self._tqdm_to_segment.get(operation_name)
+        if segment is None:
+            return
+        segment_start, segment_span = segment
+        overall = min(100, int(segment_start + segment_span * percent / 100))
+        label = self._tqdm_to_label.get(operation_name, operation_name)
+        self.progress_label.setText(f"{label} ({percent}%)")
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(overall)
+        self.progress_bar.setVisible(True)
+        self.progress_label.setVisible(True)
     
     def _append_log(self, message: str):
-        """Append message to log area.
-        
-        Args:
-            message: Log message
-        """
-        import re
-        
-        # Check if this is a tqdm progress line (contains % and |)
-        if '%' in message and '|' in message:
-            # Extract progress bar name
-            match = re.match(r'^([^:]+):\s*\d+%', message)
-            if match:
-                progress_name = match.group(1).strip()
-                
-                # Check if we have a previous line for this progress bar
-                if progress_name in self.progress_line_indices:
-                    # Update existing line using QTextCursor
-                    line_index = self.progress_line_indices[progress_name]
-                    cursor = self.log_text.textCursor()
-                    
-                    # Get the document
-                    doc = self.log_text.document()
-                    block = doc.findBlockByNumber(line_index)
-                    
-                    if block.isValid():
-                        # Move cursor to the start of the line
-                        cursor.setPosition(block.position())
-                        # Select the entire line
-                        if PYQT_VERSION == 5:
-                            cursor.movePosition(QTextCursor.EndOfLine, QTextCursor.KeepAnchor)
-                        else:
-                            cursor.movePosition(QTextCursor.MoveOperation.EndOfLine, QTextCursor.MoveMode.KeepAnchor)
-                        # Replace with new message
-                        cursor.removeSelectedText()
-                        cursor.insertText(message)
-                        # Set cursor back to the widget
-                        self.log_text.setTextCursor(cursor)
-                    else:
-                        # Line was removed, just append
-                        self.log_text.append(message)
-                        self.progress_line_indices[progress_name] = doc.blockCount() - 1
-                else:
-                    # New progress bar, append and track
-                    self.log_text.append(message)
-                    self.progress_line_indices[progress_name] = self.log_text.document().blockCount() - 1
-            else:
-                # Progress line without recognizable name, just append
-                self.log_text.append(message)
-        else:
-            # Regular line - clear progress line indices when non-progress line appears
-            # (this means progress bars are done)
-            if self.progress_line_indices:
-                self.progress_line_indices.clear()
-            self.log_text.append(message)
-        
-        # Auto-scroll to bottom
+        """Append message to log area. Progress bar lines are not sent here (handled by progress_update)."""
+        self.log_text.append(message)
         scrollbar = self.log_text.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
     
+    def closeEvent(self, event):
+        """Save experiment directory when closing window."""
+        if self.example_dir and Path(self.example_dir).exists():
+            self._save_experiment_dir(self.example_dir)
+        super().closeEvent(event)
+
     def _clear_log(self):
         """Clear log area."""
         self.log_text.clear()
-        self.progress_line_indices.clear()
     
+    def _get_noise_cells_data_for_plot(self) -> Optional[dict]:
+        """Load noise unit positions from cars dir if available. Returns dict with x, y, z lists or None."""
+        condition_path = self._get_condition_path()
+        if not condition_path:
+            return None
+        cars_dir = condition_path / "cars"
+        noise_path = cars_dir / "noise_unit_positions.npy"
+        if not noise_path.exists():
+            return None
+        try:
+            import numpy as np
+            pos = np.load(noise_path)
+            if pos.size == 0 or pos.ndim != 2 or pos.shape[1] < 3:
+                return None
+            return {
+                "x": pos[:, 0].tolist(),
+                "y": pos[:, 1].tolist(),
+                "z": pos[:, 2].tolist(),
+            }
+        except Exception:
+            return None
+
     def _update_plots(self):
-        """Update all plots with current data."""
+        """Update all plots with current data (3-panel, overlap coloring)."""
         if not hasattr(self, 'plot_widget') or not hasattr(self.plot_widget, 'update_all_plots'):
             return
         
         try:
+            noise_cells = self._get_noise_cells_data_for_plot()
+            cell_body_radius_um = None
+            if self.loaded_settings:
+                cell_body_radius_um = self.loaded_settings.get("cellSettings", {}).get("cell_body_radius_um", 7.5)
             self.plot_widget.update_all_plots(
                 cells_data=self.loaded_cells_data,
-                probe_data=self.loaded_probe_data
+                probe_data=self.loaded_probe_data,
+                noise_cells_data=noise_cells,
+                cell_body_radius_um=cell_body_radius_um,
+                settings=self.loaded_settings,
             )
             # Update probe data in signal plot widget
             if hasattr(self.plot_widget, 'signal_tab') and self.plot_widget.signal_tab is not None:
@@ -1131,15 +1283,22 @@ class MainWindow(QMainWindow):
             # Silently fail if plot update fails
             pass
 
+    def _on_plot_cells_edited(self, cells_data: dict):
+        """Handle cell position edit from combined plot (click-to-edit)."""
+        self.loaded_cells_data = cells_data
+        self._update_plots()
+
+    def _on_plot_probe_edited(self, probe_data: dict):
+        """Handle electrode position edit from combined plot (click-to-edit)."""
+        self.loaded_probe_data = probe_data
+        self._update_plots()
+
 
 def main():
     """Entry point for main window app."""
     if not PYQT_AVAILABLE:
-        print("エラー: PyQt5またはPyQt6がインストールされていません")
-        print("インストール方法:")
-        print("  pip install PyQt5")
-        print("  または")
-        print("  pip install PyQt6")
+        print("エラー: PyQt5がインストールされていません")
+        print("インストール方法: pip install PyQt5")
         sys.exit(1)
     
     try:

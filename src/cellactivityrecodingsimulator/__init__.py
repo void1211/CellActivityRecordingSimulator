@@ -42,13 +42,17 @@ from .utils import (
 # I/O functions は循環インポートを避けるため、直接インポート
 from .utils.io import save_recording_data, load_recording_data
 
-# Visualization
-from .visualization import (
-    plot_ground_truth_units,
-    plot_signals,
-    plot_contacts,
-    plot_spikes,
-)
+# Visualization は matplotlib を読むため、GUI 起動時の循環インポートを避け遅延インポート
+def __getattr__(name):
+    if name in ("plot_ground_truth_units", "plot_signals", "plot_contacts", "plot_spikes"):
+        from .visualization import (
+            plot_ground_truth_units,
+            plot_signals,
+            plot_contacts,
+            plot_spikes,
+        )
+        return locals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __version__ = importlib.metadata.version("cellactivityrecodingsimulator")
 

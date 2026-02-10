@@ -98,7 +98,7 @@ class ProbeObject(Probe):
         if not path.exists():
             raise FileNotFoundError(f"Probe file not found: {path}")
         
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         
         contacts = [

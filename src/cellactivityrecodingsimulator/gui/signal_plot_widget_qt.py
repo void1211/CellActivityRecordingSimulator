@@ -6,7 +6,7 @@ from pathlib import Path
 
 try:
     from PyQt5.QtWidgets import (
-        QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel,
+        QApplication, QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QLabel,
         QSlider, QDoubleSpinBox, QComboBox, QPushButton, QShortcut
     )
     from PyQt5.QtCore import Qt, QTimer
@@ -21,7 +21,7 @@ except ImportError:
 
 if PYQT_AVAILABLE:
     import matplotlib.pyplot as plt
-    from matplotlib.colors import TwoSlopeNorm
+    from matplotlib.colors import TwoSlopeNorm, Normalize
     from matplotlib.patches import Rectangle
     from matplotlib.cm import ScalarMappable
 
@@ -121,6 +121,32 @@ class SignalPlotWidget(QWidget):
         self._key_left_shortcut = QShortcut(QKeySequence(Qt.Key_Left), self, context=Qt.WidgetWithChildrenShortcut)
         self._key_left_shortcut.activated.connect(self._on_key_step_back)
         
+        # Spatial カラーマップのデータ処理（底を0にする方法を選択）
+        control_layout.addWidget(QLabel("Spatial scale:"))
+        self.spatial_scale_combo = QComboBox()
+        self.spatial_scale_combo.addItem("生データ(対称)", "raw")
+        self.spatial_scale_combo.addItem("絶対値", "abs")
+        self.spatial_scale_combo.addItem("ベースライン(data−min)", "baseline_min")
+        self.spatial_scale_combo.addItem("ベースライン(min−10)", "baseline_fixed")
+        self.spatial_scale_combo.setToolTip("Spatial Colormap の表示: 生データ/絶対値/底0のベースライン")
+        self.spatial_scale_combo.currentIndexChanged.connect(self._on_spatial_scale_changed)
+        control_layout.addWidget(self.spatial_scale_combo)
+        # カラーバー範囲（Spatial Colormap）
+        control_layout.addWidget(QLabel("Cbar min:"))
+        self.spatial_cbar_min_spin = QDoubleSpinBox()
+        self.spatial_cbar_min_spin.setRange(-1e6, 1e6)
+        self.spatial_cbar_min_spin.setDecimals(2)
+        self.spatial_cbar_min_spin.setValue(0.0)
+        self.spatial_cbar_min_spin.valueChanged.connect(self._on_spatial_cbar_range_changed)
+        control_layout.addWidget(self.spatial_cbar_min_spin)
+        control_layout.addWidget(QLabel("Cbar max:"))
+        self.spatial_cbar_max_spin = QDoubleSpinBox()
+        self.spatial_cbar_max_spin.setRange(-1e6, 1e6)
+        self.spatial_cbar_max_spin.setDecimals(2)
+        self.spatial_cbar_max_spin.setValue(100.0)
+        self.spatial_cbar_max_spin.valueChanged.connect(self._on_spatial_cbar_range_changed)
+        control_layout.addWidget(self.spatial_cbar_max_spin)
+        
         main_layout.addLayout(control_layout)
         
         # Time slider
@@ -181,6 +207,7 @@ class SignalPlotWidget(QWidget):
             signal_type: Type of signal (raw, filtered, etc.)
             fs: Sampling frequency
         """
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self.signal_data = np.load(signal_path)
             self.signal_type = signal_type
@@ -200,6 +227,8 @@ class SignalPlotWidget(QWidget):
         except Exception as e:
             print(f"Error loading signal: {e}")
             self.signal_data = None
+        finally:
+            QApplication.restoreOverrideCursor()
     
     def set_cars_dir(self, cars_dir: Path):
         """Set the directory containing signal files.
@@ -310,6 +339,16 @@ class SignalPlotWidget(QWidget):
         self.time_slider.blockSignals(False)
         self._update_plots()
     
+    def _on_spatial_scale_changed(self, _index: int):
+        """Spatial カラーマップのスケールモード変更 → キャッシュ無効化して再描画."""
+        self._spatial_cache = None
+        self._update_plots()
+
+    def _on_spatial_cbar_range_changed(self):
+        """Spatial カラーバー範囲の変更 → キャッシュ無効化して再描画."""
+        self._spatial_cache = None
+        self._update_plots()
+    
     def _update_plots(self):
         """表示中のタブのみ更新して負荷を軽減する."""
         if not getattr(self, "waveform_canvas", None):
@@ -393,7 +432,7 @@ class SignalPlotWidget(QWidget):
         # Create colormap
         im = ax.imshow(signal_window, aspect='auto', origin='lower', 
                       extent=[time_samples[0], time_samples[-1], 0, signal_window.shape[0]],
-                      cmap='RdBu_r', interpolation='nearest')
+                      cmap='hot', interpolation='nearest')
         
         # Use symmetric colormap normalization
         vmax = np.max(np.abs(signal_window))
@@ -406,7 +445,7 @@ class SignalPlotWidget(QWidget):
     
     def _plot_spatial_colormap(self):
         """電極配置に合わせて固定でボックスを並べ、各ボックスの塗りつぶし色を
-        そのチャンネルの（現在時間窓の中心サンプルでの）値でカラーマッピングする。
+        そのチャンネルの現在時間窓内の最大値でカラーマッピングする。
         レイアウトが変わらないときは色だけ更新して軽量化。
         """
         fig = self.spatial_colormap_canvas.figure
@@ -436,10 +475,8 @@ class SignalPlotWidget(QWidget):
 
         signal_window = self.signal_data[:, start_sample:end_sample]
         num_channels = signal_window.shape[0]
-        num_samples = signal_window.shape[1]
-        center_idx = num_samples // 2
-        values = signal_window[:, center_idx]
-        time_center_s = (start_sample + center_idx) / self.fs
+        # 各チャンネルで時間窓内の最大値を参照
+        values = np.max(signal_window, axis=1)
 
         probe_ids = self.probe_data.get("id", [])
         probe_x = np.array(self.probe_data.get("x", []), dtype=float)
@@ -457,34 +494,60 @@ class SignalPlotWidget(QWidget):
             self._spatial_cache = None
             return
 
-        # データそのまま。カラーバーはデータ全体の min/max ±10 で対称（0 中心）
-        data_min = float(self.signal_data.min()) - 10.0
-        data_max = float(self.signal_data.max()) + 10.0
-        vmin_fixed = min(data_min, 0)
-        vmax_fixed = max(data_max, 0)
-        if vmin_fixed >= vmax_fixed:
-            vmin_fixed, vmax_fixed = -1.0, 1.0
-        norm_fixed = TwoSlopeNorm(vmin=vmin_fixed, vcenter=0, vmax=vmax_fixed)
+        # 選択されたスケールモードで表示値を計算し、norm/cmap を決める（カラーバー範囲は常に Cbar min/max）
+        scale_mode = "raw"
+        if getattr(self, "spatial_scale_combo", None) is not None:
+            scale_mode = self.spatial_scale_combo.currentData() or "raw"
+        data_full = self.signal_data
+        data_min_full = float(data_full.min())
+        cbar_min = self.spatial_cbar_min_spin.value()
+        cbar_max = self.spatial_cbar_max_spin.value()
+        if cbar_min >= cbar_max:
+            cbar_max = cbar_min + 1.0
 
-        layout_key = (num_channels, tuple(probe_x.tolist()), tuple(probe_y.tolist()), tuple(probe_z.tolist()))
+        if scale_mode == "raw":
+            values_plot = values
+            # TwoSlopeNorm は vmin < vcenter(0) < vmax が必須
+            vmin_raw = cbar_min if cbar_min < 0 else -1.0
+            vmax_raw = cbar_max if cbar_max > 0 else 1.0
+            if vmin_raw >= vmax_raw:
+                vmin_raw, vmax_raw = -1.0, 1.0
+            norm_fixed = TwoSlopeNorm(vmin=vmin_raw, vcenter=0, vmax=vmax_raw)
+            cmap_name = "hot"
+        elif scale_mode == "abs":
+            values_plot = np.abs(values)
+            norm_fixed = Normalize(vmin=cbar_min, vmax=cbar_max)
+            cmap_name = "hot"
+        elif scale_mode == "baseline_min":
+            baseline = data_min_full
+            values_plot = values - baseline
+            norm_fixed = Normalize(vmin=cbar_min, vmax=cbar_max)
+            cmap_name = "hot"
+        else:  # baseline_fixed: data - (min - 10)
+            baseline = data_min_full - 10.0
+            values_plot = values - baseline
+            norm_fixed = Normalize(vmin=cbar_min, vmax=cbar_max)
+            cmap_name = "hot"
+        cmap = plt.get_cmap(cmap_name)
+        cbar_label = "Amplitude" if scale_mode == "raw" else "Amplitude (0=floor)"
+
+        layout_key = (num_channels, tuple(probe_x.tolist()), tuple(probe_y.tolist()), tuple(probe_z.tolist()), scale_mode, cbar_min, cbar_max)
         cache = self._spatial_cache
         if cache is not None and cache.get("layout_key") == layout_key:
             # レイアウト同一 → 色だけ更新
             rects = cache["rects"]
-            cmap = cache["cmap"]
             for i, rect in enumerate(rects):
-                if i < len(values):
-                    rect.set_facecolor(cmap(norm_fixed(values[i])))
+                if i < len(values_plot):
+                    rect.set_facecolor(cmap(norm_fixed(values_plot[i])))
             self.spatial_colormap_canvas.draw_idle()
             return
 
         fig.clear()
         ax = fig.add_subplot(111)
-        # 電極配置は Y 軸に長いので、横軸を Y（左が Y=0）、縦軸を X にする
-        horiz = probe_y  # 横軸 = Y
-        vert = probe_x   # 縦軸 = X
+        horiz = probe_y
+        vert = probe_x
         if len(probe_z) == len(probe_y) and np.ptp(probe_z) > np.ptp(probe_y):
-            horiz = probe_z  # Z の変化が大きい場合は横軸に Z
+            horiz = probe_z
         all_pos = np.column_stack([horiz, vert])
         min_dist = np.inf
         for i in range(len(all_pos)):
@@ -496,9 +559,8 @@ class SignalPlotWidget(QWidget):
             box_size = min_dist * 0.8
         else:
             box_size = max(np.ptp(horiz), np.ptp(vert), 1.0) * 0.1 if (np.ptp(horiz) > 0 or np.ptp(vert) > 0) else 10.0
-        cmap = plt.get_cmap('RdBu_r')
         for i in range(num_channels):
-            color = cmap(norm_fixed(values[i]))
+            color = cmap(norm_fixed(values_plot[i]))
             # 描画座標 (横, 縦) = (horiz, vert)、左が Y=0 になるよう xlim で設定
             rect = Rectangle(
                 (horiz[i] - box_size / 2, vert[i] - box_size / 2),
@@ -514,7 +576,7 @@ class SignalPlotWidget(QWidget):
         ax.autoscale_view(scalex=False, scaley=True)
         sm = ScalarMappable(cmap=cmap, norm=norm_fixed)
         sm.set_array([])
-        cbar = fig.colorbar(sm, ax=ax, label='Amplitude', orientation='horizontal', shrink=0.8, pad=0.12)
+        cbar = fig.colorbar(sm, ax=ax, label=cbar_label, orientation='horizontal', shrink=0.8, pad=0.12)
         cbar.ax.tick_params(labelsize=8)
         fig.subplots_adjust(left=0.02, right=0.98, top=0.92, bottom=0.18)
         self._spatial_cache = {

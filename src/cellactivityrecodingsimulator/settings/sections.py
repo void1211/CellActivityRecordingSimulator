@@ -18,7 +18,28 @@ def safe_get(data: Optional[dict], key: str, default: any = None) -> any:
 
 
 # Settings class moved to config.py - keeping sections only
+class CellSettings(BaseSettings):
+    """細胞体の設定（ランダム配置時の重なり防止に使用）。"""
+    def __init__(self, data: Optional[dict]):
+        super().__init__(data or {})
+        self.cell_body_radius_um = safe_get(data, "cell_body_radius_um", 7.5)
+
+    def validate(self) -> list[str]:
+        errors = []
+        if self.cell_body_radius_um is None or self.cell_body_radius_um <= 0:
+            errors.append("cell_body_radius_um must be positive.")
+        return errors
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "CellSettings":
+        return cls(data)
+
+    def to_dict(self) -> dict:
+        return {"cell_body_radius_um": self.cell_body_radius_um}
+
+
 class RootSettings(BaseSettings):
+    """noise_compute_device: "auto" | "cpu" | "gpu" — ノイズ割振の計算を CPU/GPU のどちらで行うか。"""
 
     def __init__(self, data: dict):
         super().__init__(data)
@@ -27,6 +48,7 @@ class RootSettings(BaseSettings):
         self.fs = safe_get(data, "fs")
         self.duration = safe_get(data, "duration")
         self.random_seed = safe_get(data, "random_seed")
+        self.noise_compute_device = safe_get(data, "noise_compute_device", "auto")
 
     def validate(self) -> list[str]:
         errors = []
@@ -38,6 +60,8 @@ class RootSettings(BaseSettings):
             errors.append("duration error.")
         if self.random_seed is not None and not isinstance(self.random_seed, int):
             errors.append("random_seed error.")
+        if self.noise_compute_device not in ("auto", "cpu", "gpu"):
+            errors.append("noise_compute_device must be 'auto', 'cpu', or 'gpu'.")
         return errors
 
     @classmethod
@@ -51,6 +75,7 @@ class RootSettings(BaseSettings):
             "fs": self.fs,
             "duration": self.duration,
             "random_seed": self.random_seed,
+            "noise_compute_device": self.noise_compute_device,
         }
 
 class SpikeSettings(BaseSettings):
@@ -196,7 +221,7 @@ class ExponentialSpikeSettings(BaseSettings):
 
     def validate(self) -> list[str]:
         errors = []
-        if self.randType not in ["list", "range"]:
+        if self.randType not in ["list", "range", "random"]:
             errors.append("randType error.")
         if self.randType == "list":
             if self.ms_before is None or len(self.ms_before) == 0:
@@ -398,20 +423,34 @@ class TruthNoiseSettings(BaseSettings):
         return data_dict
 
 class ModelSettings(BaseSettings):
-    def __init__(self, data: dict):
-        super().__init__(data)
+    def __init__(self, data: Optional[dict]):
+        super().__init__(data or {})
         self.density = safe_get(data, "density")
         self.margin = safe_get(data, "margin")
         self.inviolableArea = safe_get(data, "inviolableArea")
+        self.use_manual_range = safe_get(data, "use_manual_range", False)
+        self.range_x_min = safe_get(data, "range_x_min")
+        self.range_x_max = safe_get(data, "range_x_max")
+        self.range_y_min = safe_get(data, "range_y_min")
+        self.range_y_max = safe_get(data, "range_y_max")
+        self.range_z_min = safe_get(data, "range_z_min")
+        self.range_z_max = safe_get(data, "range_z_max")
 
     def validate(self) -> list[str]:
         errors = []
-        if self.density <= 0:
+        if self.density is None or self.density <= 0:
             errors.append("density error.")
-        if self.margin < 0:
+        if self.margin is None or self.margin < 0:
             errors.append("margin error.")
-        if self.inviolableArea < 0:
+        if self.inviolableArea is None or self.inviolableArea < 0:
             errors.append("inviolableArea error.")
+        if self.use_manual_range:
+            if self.range_x_min is not None and self.range_x_max is not None and self.range_x_min >= self.range_x_max:
+                errors.append("range_x_min must be less than range_x_max.")
+            if self.range_y_min is not None and self.range_y_max is not None and self.range_y_min >= self.range_y_max:
+                errors.append("range_y_min must be less than range_y_max.")
+            if self.range_z_min is not None and self.range_z_max is not None and self.range_z_min >= self.range_z_max:
+                errors.append("range_z_min must be less than range_z_max.")
         return errors
 
     @classmethod
@@ -423,6 +462,13 @@ class ModelSettings(BaseSettings):
             "density": self.density,
             "margin": self.margin,
             "inviolableArea": self.inviolableArea,
+            "use_manual_range": self.use_manual_range,
+            "range_x_min": self.range_x_min,
+            "range_x_max": self.range_x_max,
+            "range_y_min": self.range_y_min,
+            "range_y_max": self.range_y_max,
+            "range_z_min": self.range_z_min,
+            "range_z_max": self.range_z_max,
         }
         return data_dict
 
