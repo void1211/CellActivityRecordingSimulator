@@ -198,13 +198,16 @@ def save_si_recording(
         sampling_frequency=float(fs),
         channel_ids=channel_ids,
     )
+    probe_obj = None
     try:
-        from probeinterface import Probe
-        probe = Probe(ndim=2, si_units="um")
+        from probeinterface import Probe, ProbeGroup, write_probeinterface
+        probe_obj = Probe(ndim=2, si_units="um")
         positions = np.array([[c.x, c.y] for c in contacts], dtype=np.float64)
-        probe.set_contacts(positions=positions, shapes="circle", shape_params={"radius": 5.0})
-        probe.set_contact_ids(channel_ids)
-        recording = recording.set_probe(probe)
+        probe_obj.set_contacts(positions=positions, shapes="circle", shape_params={"radius": 5.0})
+        probe_obj.set_contact_ids(channel_ids)
+        # Recording のチャンネル順 (0,1,2,...) をデバイスチャンネル番号として対応付ける
+        probe_obj.set_device_channel_indices(np.arange(len(contacts), dtype=np.int64))
+        recording = recording.set_probe(probe_obj)
     except Exception as e:
         logging.debug(f"Probe の設定をスキップしました: {e}")
     save_path = path / folder_name
@@ -219,6 +222,14 @@ def save_si_recording(
             e, save_path.name, type(e).__name__,
         )
         recording.save(folder=save_path, format="binary", overwrite=False)
+    # 保存先フォルダに probe.json を明示的に書き、si.load() でプローブ付きで読めるようにする
+    if probe_obj is not None:
+        try:
+            probegroup = ProbeGroup()
+            probegroup.add_probe(probe_obj)
+            write_probeinterface(str(save_path / "probe.json"), probegroup)
+        except Exception as e:
+            logging.debug(f"probe.json の書き出しをスキップしました: {e}")
     logging.info(f"SpikeInterface Recording を保存しました: {save_path}")
 
 
