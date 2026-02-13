@@ -52,31 +52,54 @@ version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "chardet" },
-    { name = "cupy-cuda12x" },
-    { name = "ipykernel" },
-    { name = "matplotlib" },
     { name = "numpy" },
+    { name = "probeinterface" },
     { name = "pydantic" },
-    { name = "pyqt5" },
-    { name = "pytest" },
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.16.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "cupy-cuda12x" },
+    { name = "matplotlib" },
+    { name = "pyqt5" },
+    { name = "spikeinterface" },
+]
+dev = [
+    { name = "ipykernel" },
+    { name = "pytest" },
+]
+gpu = [
+    { name = "cupy-cuda12x" },
+]
+gui = [
+    { name = "matplotlib" },
+    { name = "pyqt5" },
+]
+si = [
     { name = "spikeinterface" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "chardet", specifier = ">=5.2.0" },
-    { name = "cupy-cuda12x", specifier = ">=13.6.0" },
-    { name = "ipykernel", specifier = ">=7.0.1" },
-    { name = "matplotlib", specifier = ">=3.8,<3.9" },
+    { name = "cupy-cuda12x", marker = "extra == 'all'", specifier = ">=13.6.0" },
+    { name = "cupy-cuda12x", marker = "extra == 'gpu'", specifier = ">=13.6.0" },
+    { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=7.0.1" },
+    { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.8,<3.9" },
+    { name = "matplotlib", marker = "extra == 'gui'", specifier = ">=3.8" },
     { name = "numpy", specifier = "<2.3" },
+    { name = "probeinterface" },
     { name = "pydantic", specifier = ">=2.11.7" },
-    { name = "pyqt5", specifier = ">=5.15.0" },
-    { name = "pytest", specifier = ">=8.4.2" },
+    { name = "pyqt5", marker = "extra == 'all'", specifier = ">=5.15.0" },
+    { name = "pyqt5", marker = "extra == 'gui'", specifier = ">=5.15.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4.2" },
     { name = "scipy", specifier = ">=1.15.3" },
-    { name = "spikeinterface", specifier = ">=0.103.0" },
+    { name = "spikeinterface", marker = "extra == 'all'", specifier = ">=0.103.0" },
+    { name = "spikeinterface", marker = "extra == 'si'", specifier = ">=0.103.0" },
 ]
+provides-extras = ["gui", "si", "gpu", "dev", "all"]
 
 [[package]]
 name = "cffi"

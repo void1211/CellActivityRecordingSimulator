@@ -4,6 +4,7 @@ import json
 import numpy as np
 from pathlib import Path
 import logging
+from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -135,6 +136,9 @@ def save_recording_data(
     # Save probe data
     save_probe_data(path, contacts)
 
+    # Save raw traces as SpikeInterface Recording
+    save_si_recording(path, signal_raw_int16, contacts, fs)
+
     # Save condition cells as SpikeInterface Sorting (ground truth)
     save_ground_truth_sorting(path, units, fs)
 
@@ -163,6 +167,59 @@ def save_recording_data(
         np.save(path / "noise_unit_spike_times.npy", noise_spike_times)
         np.save(path / "noise_unit_spike_amplitudes.npy", noise_spike_amps)
         np.save(path / "noise_unit_spike_templates.npy", noise_spike_temps)
+
+
+def save_si_recording(
+    path: Path,
+    signal_raw: np.ndarray,
+    contacts: "List[Contact]",
+    fs: float,
+    folder_name: str = "recording",
+) -> None:
+    """Save raw traces as SpikeInterface Recording object (binary format).
+    
+    Args:
+        path: Directory path (e.g. cars/) where the recording folder will be created
+        signal_raw: Raw signal array shape (n_channels, n_samples), dtype int16 or float
+        contacts: List of Contact objects for channel_ids and probe geometry
+        fs: Sampling frequency in Hz
+        folder_name: Name of subfolder for the recording (default: recording)
+    """
+    try:
+        from spikeinterface.core import NumpyRecording
+    except ImportError as e:
+        logging.warning(f"SpikeInterface が利用できません。Recording は保存しません: {e}")
+        return
+    # SpikeInterface: traces_list per segment shape (num_timepoints, num_channels)
+    traces = np.asarray(signal_raw, dtype=np.float32).T  # (n_samples, n_channels)
+    channel_ids = [str(int(c.id)) for c in contacts]
+    recording = NumpyRecording(
+        traces_list=[traces],
+        sampling_frequency=float(fs),
+        channel_ids=channel_ids,
+    )
+    try:
+        from probeinterface import Probe
+        probe = Probe(ndim=2, si_units="um")
+        positions = np.array([[c.x, c.y] for c in contacts], dtype=np.float64)
+        probe.set_contacts(positions=positions, shapes="circle", shape_params={"radius": 5.0})
+        probe.set_contact_ids(channel_ids)
+        recording = recording.set_probe(probe)
+    except Exception as e:
+        logging.debug(f"Probe の設定をスキップしました: {e}")
+    save_path = path / folder_name
+    try:
+        recording.save(folder=save_path, format="binary", overwrite=True)
+    except (PermissionError, OSError) as e:
+        # Windows で既存フォルダの削除が拒否されることがあるため、別名で保存
+        fallback_name = f"{folder_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        save_path = path / fallback_name
+        logging.warning(
+            "既存の recording フォルダを上書きできませんでした (%s)。%s に保存します: %s",
+            e, save_path.name, type(e).__name__,
+        )
+        recording.save(folder=save_path, format="binary", overwrite=False)
+    logging.info(f"SpikeInterface Recording を保存しました: {save_path}")
 
 
 def save_ground_truth_sorting(
